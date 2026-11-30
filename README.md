@@ -1,5 +1,8 @@
 # FinanSmart — Gestão Financeira Pessoal Inteligente
 
+**URL pública em produção (Vercel + HTTPS):** https://finansmart-sandy.vercel.app  
+**Alias alternativo:** https://finansmart-bielmonetas-projects.vercel.app
+
 Plataforma web completa, moderna e responsiva para controle financeiro pessoal, planejamento de orçamentos, identificação de oportunidades de economia, metas financeiras, reserva de emergência, investimentos e cartões de crédito com parcelamento sem duplicidade.
 
 ## Tecnologias utilizadas
