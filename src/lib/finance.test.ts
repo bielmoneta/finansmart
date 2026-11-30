@@ -1,0 +1,235 @@
+import { describe, it, expect } from 'vitest';
+import {
+  calculateCompoundInterest,
+  formatBRL,
+  parseBRLToCents,
+  splitInstallmentsCents,
+  sumCents,
+  toCents,
+} from './money';
+import { formatDateBR, parseDateBRToISO, resolveFirstInvoiceMonth } from './date';
+import {
+  getAvailableBalanceCents,
+  getCardInvoiceSummary,
+  getCardUsedLimitCents,
+  getMonthMetrics,
+  getNetWorthCents,
+} from './analytics';
+import { analyzeSavingsOpportunities } from './savingsEngine';
+import { generateAssistantReply } from './assistantEngine';
+import { createEmptyUserData } from '@/services/userFactory';
+import { isPrivatePath, getModuleFromPath } from './router';
+
+describe('Precisão decimal em centavos (money.ts)', () => {
+  it('elimina erros de ponto flutuante como 0.1 + 0.2', () => {
+    const total = sumCents([toCents(0.1), toCents(0.2)]);
+    expect(total).toBe(30);
+    expect(formatBRL(total)).toContain('0,30');
+  });
+
+  it('converte corretamente valores no formato brasileiro', () => {
+    expect(parseBRLToCents('R$ 1.234,56')).toBe(123456);
+    expect(parseBRLToCents('0,05')).toBe(5);
+    expect(parseBRLToCents('2500')).toBe(250000);
+    expect(parseBRLToCents('199.99')).toBe(19999);
+  });
+
+  it('divide parcelas de R$ 100,00 em 3x sem perder nenhum centavo', () => {
+    const parts = splitInstallmentsCents(10000, 3);
+    expect(parts).toEqual([3334, 3333, 3333]);
+    expect(sumCents(parts)).toBe(10000);
+  });
+
+  it('calcula juros compostos coerentes com aportes mensais', () => {
+    const res = calculateCompoundInterest({
+      initialCents: 100000,
+      monthlyContributionCents: 50000,
+      annualRatePercent: 12,
+      months: 12,
+      frequency: 'mensal',
+    });
+    expect(res.totalInvestedCents).toBe(700000);
+    expect(res.totalInterestCents).toBeGreaterThan(0);
+    expect(res.finalAmountCents).toBe(res.totalInvestedCents + res.totalInterestCents);
+  });
+});
+
+describe('Datas brasileiras e fechamento de cartão (date.ts)', () => {
+  it('formata e faz parse no padrão DD/MM/AAAA', () => {
+    expect(formatDateBR('2026-11-29')).toBe('29/11/2026');
+    expect(parseDateBRToISO('29/11/2026')).toBe('2026-11-29');
+  });
+
+  it('aloca primeira parcela conforme dia de fechamento', () => {
+    expect(resolveFirstInvoiceMonth('2026-11-10', 25)).toBe('2026-11');
+    expect(resolveFirstInvoiceMonth('2026-11-25', 25)).toBe('2026-12');
+    expect(resolveFirstInvoiceMonth('2026-12-28', 25)).toBe('2027-01');
+  });
+});
+
+describe('Novas contas zeradas e sem dados mockados', () => {
+  it('inicializa conta nova com tudo estritamente zerado', () => {
+    const empty = createEmptyUserData({
+      ownerUserId: 'usr-1',
+      name: 'Ana Paula',
+      email: 'ana@exemplo.com',
+    });
+
+    expect(empty.ownerUserId).toBe('usr-1');
+    expect(empty.profile.initialBalanceCents).toBe(0);
+    expect(empty.profile.monthlyIncomeCents).toBe(0);
+    expect(empty.transactions).toHaveLength(0);
+    expect(empty.goals).toHaveLength(0);
+    expect(empty.investments).toHaveLength(0);
+    expect(empty.creditCards).toHaveLength(0);
+    expect(Object.keys(empty.budgets)).toHaveLength(0);
+    expect(getAvailableBalanceCents(empty)).toBe(0);
+    expect(getNetWorthCents(empty)).toBe(0);
+  });
+
+  it('não inventa gastos nem recomendações quando a conta está vazia', () => {
+    const empty = createEmptyUserData({
+      ownerUserId: 'usr-2',
+      name: 'Novo',
+      email: 'novo@t.com',
+    });
+    const analysis = analyzeSavingsOpportunities(empty, '2026-11');
+    expect(analysis.hasEnoughData).toBe(false);
+    expect(analysis.opportunities).toHaveLength(0);
+    expect(analysis.totalMonthlyPotentialCents).toBe(0);
+
+    const reply = generateAssistantReply('Onde estou gastando mais dinheiro?', empty, '2026-11');
+    expect(reply.content.toLowerCase()).toContain('ainda não há despesas');
+  });
+
+  it('gera recomendações reais e respostas contextualizadas a partir de lançamentos cadastrados', () => {
+    const userData = createEmptyUserData({
+      ownerUserId: 'usr-3',
+      name: 'Carlos',
+      email: 'carlos@t.com',
+    });
+    userData.transactions.push(
+      {
+        id: 't1',
+        type: 'income',
+        description: 'Salário',
+        amountCents: 450000,
+        category: 'Salário',
+        date: '2026-11-05',
+        recurrence: 'mensal',
+        notes: '',
+        createdAt: '2026-11-05T10:00:00Z',
+      },
+      {
+        id: 't2',
+        type: 'expense',
+        description: 'Pedidos de Delivery',
+        amountCents: 28000,
+        category: 'Alimentação',
+        date: '2026-11-12',
+        recurrence: 'unica',
+        paymentMethod: 'pix',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-11-12T10:00:00Z',
+      },
+      {
+        id: 't3',
+        type: 'expense',
+        description: 'Assinaturas Streaming',
+        amountCents: 12000,
+        category: 'Assinaturas',
+        date: '2026-11-10',
+        recurrence: 'mensal',
+        paymentMethod: 'debito',
+        expenseType: 'fixa',
+        notes: '',
+        createdAt: '2026-11-10T10:00:00Z',
+      }
+    );
+
+    const analysis = analyzeSavingsOpportunities(userData, '2026-11');
+    expect(analysis.hasEnoughData).toBe(true);
+    expect(analysis.opportunities.length).toBeGreaterThan(0);
+    expect(analysis.subscriptionsTotalCents).toBe(12000);
+
+    const reply = generateAssistantReply('Como posso economizar R$ 200 por mês?', userData, '2026-11');
+    expect(reply.content).toContain('200,00');
+  });
+});
+
+describe('Cartões de crédito sem duplicidade de despesas', () => {
+  it('distribui parcelas nas faturas corretas e evita duplicidade ao pagar fatura', () => {
+    const data = createEmptyUserData({
+      ownerUserId: 'usr-4',
+      name: 'Teste',
+      email: 't@t.com',
+    });
+    data.profile.initialBalanceCents = 200000;
+    data.creditCards.push({
+      id: 'c1',
+      name: 'Cartão Teste',
+      brand: 'Visa',
+      color: '#2563EB',
+      limitCents: 300000,
+      closingDay: 20,
+      dueDay: 5,
+    });
+    data.cardPurchases.push({
+      id: 'p1',
+      cardId: 'c1',
+      description: 'Monitor',
+      category: 'Compras pessoais',
+      totalCents: 90000,
+      installments: 3,
+      purchaseDate: '2026-11-10',
+      firstInvoiceMonth: '2026-11',
+    });
+
+    expect(getCardUsedLimitCents(data, 'c1')).toBe(90000);
+    expect(getCardInvoiceSummary(data, data.creditCards[0], '2026-11').totalCents).toBe(30000);
+    expect(getCardInvoiceSummary(data, data.creditCards[0], '2026-12').totalCents).toBe(30000);
+    expect(getCardInvoiceSummary(data, data.creditCards[0], '2027-01').totalCents).toBe(30000);
+    expect(getMonthMetrics(data, '2026-11').expenseCents).toBe(30000);
+
+    data.paidInvoices['c1:2026-11'] = {
+      key: 'c1:2026-11',
+      cardId: 'c1',
+      month: '2026-11',
+      paidDate: '2026-11-05',
+      amountCents: 30000,
+    };
+    data.transactions.push({
+      id: 'tx-pay',
+      type: 'expense',
+      description: 'Pagamento Fatura',
+      amountCents: 30000,
+      category: 'Contas e serviços',
+      date: '2026-11-05',
+      recurrence: 'unica',
+      paymentMethod: 'pix',
+      expenseType: 'fixa',
+      notes: '',
+      isInvoicePayment: true,
+      linkedInvoiceKey: 'c1:2026-11',
+      createdAt: '2026-11-05T10:00:00Z',
+    });
+
+    expect(getMonthMetrics(data, '2026-11').expenseCents).toBe(30000);
+    expect(getCardUsedLimitCents(data, 'c1')).toBe(60000);
+    expect(getAvailableBalanceCents(data)).toBe(170000);
+  });
+});
+
+describe('Proteção de rotas privadas e mapeamento (router.ts)', () => {
+  it('identifica corretamente rotas privadas e públicas', () => {
+    expect(isPrivatePath('/dashboard')).toBe(true);
+    expect(isPrivatePath('/investimentos')).toBe(true);
+    expect(isPrivatePath('/orcamentos')).toBe(true);
+    expect(isPrivatePath('/')).toBe(false);
+    expect(isPrivatePath('/login')).toBe(false);
+    expect(isPrivatePath('/cadastro')).toBe(false);
+    expect(isPrivatePath('/sobre')).toBe(false);
+    expect(getModuleFromPath('/economize-mais')).toBe('savings');
+  });
+});
