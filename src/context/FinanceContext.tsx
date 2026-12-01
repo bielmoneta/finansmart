@@ -17,7 +17,7 @@ import {
   UserFinancialData,
   UserProfile,
 } from '@/types/finance';
-import { currentMonthKey, todayISO } from '@/lib/date';
+import { currentMonthKey, formatMonthLabel, todayISO } from '@/lib/date';
 import {
   clearCachedUserData,
   generateId,
@@ -165,7 +165,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
   const supabaseSessionRef = useRef<SupabaseSession | null>(null);
-  const syncTimerRef = useRef<number | null>(null);
+  const dataRef = useRef<UserFinancialData | null>(null);
+  const syncInFlightRef = useRef<boolean>(false);
+  const pendingSyncRef = useRef<UserFinancialData | null>(null);
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   const showToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = generateId('toast');
@@ -230,6 +236,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
               const remoteData = await supabaseLoadUserData(sess);
               if (!active) return;
               setUser(fetchedUser);
+              dataRef.current = remoteData;
               setData(remoteData);
               navigate('/dashboard', { replace: true });
               setIsLoading(false);
@@ -245,13 +252,16 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             const remoteData = await supabaseLoadUserData(existing);
             if (!active) return;
             setUser(existing.user);
+            dataRef.current = remoteData;
             setData(remoteData);
           }
         } else {
           const session = getActiveSession();
           if (session && active) {
+            const localData = loadUserData(session);
             setUser(session);
-            setData(loadUserData(session));
+            dataRef.current = localData;
+            setData(localData);
           }
         }
       } finally {
@@ -304,50 +314,74 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [navigate]
   );
 
+  const flushSupabaseSync = useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    try {
+      while (pendingSyncRef.current) {
+        const snapshot = pendingSyncRef.current;
+        pendingSyncRef.current = null;
+        const valid = await getValidSupabaseSession();
+        if (!valid) {
+          showToast({
+            type: 'error',
+            title: 'Sessão expirada',
+            description: 'Faça login novamente para sincronizar suas alterações.',
+          });
+          break;
+        }
+        supabaseSessionRef.current = valid;
+        const ok = await supabaseSaveUserData(valid, snapshot);
+        if (!ok) {
+          showToast({
+            type: 'error',
+            title: 'Falha ao sincronizar na nuvem',
+            description: 'Verifique sua conexão e tente novamente.',
+          });
+        }
+      }
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, [showToast]);
+
   const persistUserSnapshot = useCallback(
     (userId: string, next: UserFinancialData) => {
       if (isSupabaseEnabled()) {
         // Em modo Supabase, dados financeiros permanecem apenas em memória e PostgreSQL (RLS),
-        // sem espelhamento em texto plano no localStorage.
+        // sem espelhamento em texto plano no localStorage. Sincronização imediata e sequencial
+        // elimina cancelamentos duplicados e perda ao recarregar a página.
         if (!supabaseSessionRef.current) return;
-        if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-        syncTimerRef.current = window.setTimeout(async () => {
-          const valid = await getValidSupabaseSession();
-          if (!valid) {
-            showToast({
-              type: 'error',
-              title: 'Sessão expirada',
-              description: 'Faça login novamente para sincronizar suas alterações.',
-            });
-            return;
-          }
-          supabaseSessionRef.current = valid;
-          const ok = await supabaseSaveUserData(valid, next);
-          if (!ok) {
-            showToast({
-              type: 'error',
-              title: 'Falha ao sincronizar na nuvem',
-              description: 'Verifique sua conexão e tente novamente.',
-            });
-          }
-        }, 250);
+        pendingSyncRef.current = next;
+        void flushSupabaseSync();
         return;
       }
 
       saveUserData(userId, next);
     },
-    [showToast]
+    [flushSupabaseSync]
   );
+
+  // Garante envio imediato de qualquer pendência caso o usuário recarregue/feche a aba
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (isSupabaseEnabled() && pendingSyncRef.current && supabaseSessionRef.current) {
+        const snapshot = pendingSyncRef.current;
+        pendingSyncRef.current = null;
+        void supabaseSaveUserData(supabaseSessionRef.current, snapshot);
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, []);
 
   const updateData = useCallback(
     (updater: (prev: UserFinancialData) => UserFinancialData) => {
-      if (!user) return;
-      setData((prev) => {
-        if (!prev) return prev;
-        const next = updater(prev);
-        persistUserSnapshot(user.id, next);
-        return next;
-      });
+      if (!user || !dataRef.current) return;
+      const next = updater(dataRef.current);
+      dataRef.current = next;
+      setData(next);
+      persistUserSnapshot(user.id, next);
     },
     [user, persistUserSnapshot]
   );
@@ -360,6 +394,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         supabaseSessionRef.current = res.session;
         const loaded = await supabaseLoadUserData(res.session);
         setUser(res.session.user);
+        dataRef.current = loaded;
         setData(loaded);
         navigate('/dashboard', { replace: true });
         showToast({ type: 'success', title: `Bem-vindo(a) de volta, ${res.session.user.name}!` });
@@ -370,6 +405,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!res.ok) return { ok: false, error: res.error };
       const loaded = loadUserData(res.user);
       setUser(res.user);
+      dataRef.current = loaded;
       setData(loaded);
       navigate('/dashboard', { replace: true });
       showToast({ type: 'success', title: `Bem-vindo(a) de volta, ${res.user.name}!` });
@@ -403,6 +439,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         clearCachedUserData(res.session.user.id);
         const loaded = await supabaseLoadUserData(res.session);
         setUser(res.session.user);
+        dataRef.current = loaded;
         setData(loaded);
         navigate('/dashboard', { replace: true });
         showToast({
@@ -417,6 +454,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!res.ok) return { ok: false, error: res.error };
       const loaded = loadUserData(res.user);
       setUser(res.user);
+      dataRef.current = loaded;
       setData(loaded);
       navigate('/dashboard', { replace: true });
       showToast({
@@ -469,10 +507,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const logout = useCallback(() => {
-    if (syncTimerRef.current) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
+    pendingSyncRef.current = null;
     if (isSupabaseEnabled()) {
       clearCachedUserData(user?.id);
       void supabaseSignOut();
@@ -480,6 +515,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     logSecurityEvent('auth_logout', { mode: isSupabaseEnabled() ? 'supabase' : 'local' });
     logoutUser();
+    dataRef.current = null;
     setUser(null);
     setData(null);
     navigate('/', { replace: true });
@@ -523,13 +559,21 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...prev,
         transactions: [entry, ...prev.transactions],
       }));
+      const txMonth = tx.date?.slice(0, 7);
+      const switchedMonth = Boolean(txMonth && /^\d{4}-\d{2}$/.test(txMonth) && txMonth !== activeMonth);
+      if (switchedMonth && txMonth) {
+        setActiveMonth(txMonth);
+      }
       showToast({
         type: 'success',
         title: tx.type === 'income' ? 'Receita registrada!' : 'Despesa registrada!',
-        description: tx.description,
+        description:
+          switchedMonth && txMonth
+            ? `${tx.description} • exibindo ${formatMonthLabel(txMonth, true)}`
+            : tx.description,
       });
     },
-    [updateData, showToast]
+    [activeMonth, updateData, showToast]
   );
 
   const addTransactionsBulk = useCallback(
@@ -1013,8 +1057,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           email: user.email,
         },
       };
-      persistUserSnapshot(user.id, merged);
+      dataRef.current = merged;
       setData(merged);
+      persistUserSnapshot(user.id, merged);
       showToast({ type: 'success', title: 'Backup restaurado com sucesso!' });
     },
     [user, persistUserSnapshot, showToast]
@@ -1028,8 +1073,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       email: user.email,
       theme: data?.profile.theme || 'light',
     });
-    persistUserSnapshot(user.id, clean);
+    dataRef.current = clean;
     setData(clean);
+    persistUserSnapshot(user.id, clean);
     showToast({ type: 'info', title: 'Todos os dados da conta foram zerados.' });
   }, [user, data?.profile.theme, persistUserSnapshot, showToast]);
 

@@ -356,6 +356,11 @@ export const TransactionsPage: React.FC = () => {
               }
               action={
                 <div className="flex flex-wrap justify-center gap-2">
+                  {data.transactions.length > 0 && periodFilter === 'active_month' && (
+                    <Button size="sm" variant="outline" onClick={() => setPeriodFilter('all')}>
+                      Ver histórico completo ({data.transactions.length})
+                    </Button>
+                  )}
                   <Button size="sm" onClick={() => openCreate('expense')}>
                     <Plus className="h-4 w-4" />
                     Adicionar primeira movimentação

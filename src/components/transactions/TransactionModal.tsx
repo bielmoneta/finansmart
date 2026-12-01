@@ -11,7 +11,7 @@ import {
 import { useFinance } from '@/context/FinanceContext';
 import { Button, Input, Modal, Select } from '@/components/ui/Primitives';
 import { formatCentsForInput, parseBRLToCents } from '@/lib/money';
-import { todayISO } from '@/lib/date';
+import { clampDayInMonth, currentMonthKey, todayISO } from '@/lib/date';
 
 interface TransactionModalProps {
   open: boolean;
@@ -26,7 +26,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   editing,
   defaultType = 'expense',
 }) => {
-  const { incomeCategories, expenseCategories, addTransaction, updateTransaction } = useFinance();
+  const { activeMonth, incomeCategories, expenseCategories, addTransaction, updateTransaction } =
+    useFinance();
 
   const [type, setType] = useState<TransactionType>(defaultType);
   const [description, setDescription] = useState('');
@@ -53,17 +54,22 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setExpenseType(editing.expenseType || 'variavel');
       setNotes(editing.notes || '');
     } else {
+      const today = todayISO();
+      const defaultDate =
+        activeMonth === currentMonthKey()
+          ? today
+          : clampDayInMonth(activeMonth, Number(today.slice(8, 10)) || 1);
       setType(defaultType);
       setDescription('');
       setAmount('');
       setCategory(defaultType === 'income' ? incomeCategories[0] : expenseCategories[0]);
-      setDate(todayISO());
+      setDate(defaultDate);
       setRecurrence('unica');
       setPaymentMethod('pix');
       setExpenseType('variavel');
       setNotes('');
     }
-  }, [open, editing, defaultType, incomeCategories, expenseCategories]);
+  }, [open, editing, defaultType, activeMonth, incomeCategories, expenseCategories]);
 
   const categories = type === 'income' ? incomeCategories : expenseCategories;
 

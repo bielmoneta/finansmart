@@ -442,19 +442,33 @@ export async function supabaseSaveUserData(
       payload: scopedPayload,
       updated_at: new Date().toISOString(),
     });
-    if (new TextEncoder().encode(serialized).length > MAX_WORKSPACE_PAYLOAD_BYTES) {
+    const byteLength = new TextEncoder().encode(serialized).length;
+    if (byteLength > MAX_WORKSPACE_PAYLOAD_BYTES) {
       logSecurityEvent('sync_failed', { reason: 'payload_limit_exceeded' });
       return false;
     }
 
-    const res = await fetch(`${cfg.url}/rest/v1/user_financial_workspaces?on_conflict=user_id`, {
-      method: 'POST',
-      headers: {
-        ...baseHeaders(cfg.anonKey, session.access_token),
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: serialized,
-    });
+    const sendSave = (accessToken: string) =>
+      fetch(`${cfg.url}/rest/v1/user_financial_workspaces?on_conflict=user_id`, {
+        method: 'POST',
+        keepalive: byteLength < 60_000,
+        headers: {
+          ...baseHeaders(cfg.anonKey, accessToken),
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: serialized,
+      });
+
+    let res = await sendSave(session.access_token);
+
+    // Se o access_token expirou durante a sessão, renova automaticamente e tenta novamente uma vez
+    if (res.status === 401 && session.refresh_token) {
+      const refreshed = await supabaseRefreshSession(session.refresh_token);
+      if (refreshed) {
+        res = await sendSave(refreshed.access_token);
+      }
+    }
+
     if (!res.ok) {
       logSecurityEvent('sync_failed', { status: res.status });
     }
