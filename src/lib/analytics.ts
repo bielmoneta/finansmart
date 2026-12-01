@@ -332,21 +332,74 @@ export function getMonthMetrics(data: UserFinancialData, monthKey: string): Mont
   };
 }
 
+export interface AvailableBalanceBreakdown {
+  initialBalanceCents: number;
+  incomesTotalCents: number;
+  directOutflowsTotalCents: number;
+  invoicePaymentsTotalCents: number;
+  totalOutflowsCents: number;
+  availableBalanceCents: number;
+  incomeItems: Transaction[];
+  directOutflowItems: Transaction[];
+  invoicePaymentItems: Transaction[];
+  excludedCreditExpensesCount: number;
+  excludedCreditExpensesCents: number;
+}
+
+/**
+ * Detalha exatamente todos os valores que compõem o Saldo Total Disponível em conta/carteira:
+ * Saldo inicial + todas as receitas - todas as despesas pagas em conta (incluindo pagamentos de fatura).
+ */
+export function getAvailableBalanceBreakdown(data: UserFinancialData): AvailableBalanceBreakdown {
+  const sortNewest = (a: Transaction, b: Transaction) => {
+    const dateCmp = b.date.localeCompare(a.date);
+    if (dateCmp !== 0) return dateCmp;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  };
+
+  const incomeItems = data.transactions
+    .filter((t) => t.type === 'income')
+    .sort(sortNewest);
+
+  const cashOutflowTransactions = data.transactions
+    .filter((t) => t.type === 'expense' && t.paymentMethod !== 'cartao_credito')
+    .sort(sortNewest);
+
+  const directOutflowItems = cashOutflowTransactions.filter((t) => !t.isInvoicePayment);
+  const invoicePaymentItems = cashOutflowTransactions.filter((t) => Boolean(t.isInvoicePayment));
+
+  const excludedCreditExpenses = data.transactions.filter(
+    (t) => t.type === 'expense' && t.paymentMethod === 'cartao_credito'
+  );
+
+  const initialBalanceCents = data.profile.initialBalanceCents;
+  const incomesTotalCents = sumCents(incomeItems.map((t) => t.amountCents));
+  const directOutflowsTotalCents = sumCents(directOutflowItems.map((t) => t.amountCents));
+  const invoicePaymentsTotalCents = sumCents(invoicePaymentItems.map((t) => t.amountCents));
+  const totalOutflowsCents = directOutflowsTotalCents + invoicePaymentsTotalCents;
+  const availableBalanceCents = initialBalanceCents + incomesTotalCents - totalOutflowsCents;
+
+  return {
+    initialBalanceCents,
+    incomesTotalCents,
+    directOutflowsTotalCents,
+    invoicePaymentsTotalCents,
+    totalOutflowsCents,
+    availableBalanceCents,
+    incomeItems,
+    directOutflowItems,
+    invoicePaymentItems,
+    excludedCreditExpensesCount: excludedCreditExpenses.length,
+    excludedCreditExpensesCents: sumCents(excludedCreditExpenses.map((t) => t.amountCents)),
+  };
+}
+
 /**
  * Saldo disponível em conta corrente / carteira:
  * Saldo inicial + todas as receitas - todas as despesas pagas em conta (incluindo pagamentos de fatura de cartão).
  */
 export function getAvailableBalanceCents(data: UserFinancialData): number {
-  const incomes = sumCents(
-    data.transactions.filter((t) => t.type === 'income').map((t) => t.amountCents)
-  );
-  // Despesas diretas em conta + pagamentos de fatura (não desconta compras no crédito não pagas ainda)
-  const cashOutflows = sumCents(
-    data.transactions
-      .filter((t) => t.type === 'expense' && t.paymentMethod !== 'cartao_credito')
-      .map((t) => t.amountCents)
-  );
-  return data.profile.initialBalanceCents + incomes - cashOutflows;
+  return getAvailableBalanceBreakdown(data).availableBalanceCents;
 }
 
 export function getTotalInvestedCents(data: UserFinancialData): number {

@@ -9,6 +9,7 @@ import {
 } from './money';
 import { formatDateBR, parseDateBRToISO, resolveFirstInvoiceMonth } from './date';
 import {
+  getAvailableBalanceBreakdown,
   getAvailableBalanceCents,
   getCardInvoiceSummary,
   getCardUsedLimitCents,
@@ -402,6 +403,80 @@ describe('Cartões de crédito sem duplicidade de despesas', () => {
     expect(decMetrics.expenseCents).toBe(53106);
     expect(decMetrics.expenseItems.filter((i) => i.description === 'Ser Educacional')).toHaveLength(1);
     expect(decMetrics.expenseItems.some((i) => i.description === 'Compra Única Novembro')).toBe(false);
+  });
+
+  it('detalha com precisão exata todos os valores do Saldo Total Disponível', () => {
+    const data = createEmptyUserData({
+      ownerUserId: 'usr-8',
+      name: 'Teste Saldo',
+      email: 'saldo@t.com',
+    });
+    data.profile.initialBalanceCents = 100000;
+    data.transactions.push(
+      {
+        id: 'inc-1',
+        type: 'income',
+        description: 'Salário',
+        amountCents: 300000,
+        category: 'Salário',
+        date: '2026-12-01',
+        recurrence: 'mensal',
+        notes: '',
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+      {
+        id: 'exp-pix',
+        type: 'expense',
+        description: 'Mercado',
+        amountCents: 45050,
+        category: 'Alimentação',
+        date: '2026-12-02',
+        recurrence: 'unica',
+        paymentMethod: 'pix',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-12-02T10:00:00Z',
+      },
+      {
+        id: 'exp-fat',
+        type: 'expense',
+        description: 'Pagamento Fatura',
+        amountCents: 25000,
+        category: 'Contas e serviços',
+        date: '2026-12-05',
+        recurrence: 'unica',
+        paymentMethod: 'pix',
+        expenseType: 'fixa',
+        notes: '',
+        isInvoicePayment: true,
+        linkedInvoiceKey: 'c1:2026-12',
+        createdAt: '2026-12-05T10:00:00Z',
+      },
+      {
+        id: 'exp-cc',
+        type: 'expense',
+        description: 'Compra no Crédito',
+        amountCents: 15000,
+        category: 'Compras pessoais',
+        date: '2026-12-03',
+        recurrence: 'unica',
+        paymentMethod: 'cartao_credito',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-12-03T10:00:00Z',
+      }
+    );
+
+    const b = getAvailableBalanceBreakdown(data);
+    expect(b.initialBalanceCents).toBe(100000);
+    expect(b.incomesTotalCents).toBe(300000);
+    expect(b.directOutflowsTotalCents).toBe(45050);
+    expect(b.invoicePaymentsTotalCents).toBe(25000);
+    expect(b.totalOutflowsCents).toBe(70050);
+    expect(b.excludedCreditExpensesCount).toBe(1);
+    expect(b.excludedCreditExpensesCents).toBe(15000);
+    expect(b.availableBalanceCents).toBe(329950);
+    expect(b.availableBalanceCents).toBe(getAvailableBalanceCents(data));
   });
 });
 

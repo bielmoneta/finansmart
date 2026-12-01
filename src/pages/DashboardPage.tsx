@@ -35,7 +35,7 @@ import {
 import { useFinance } from '@/context/FinanceContext';
 import {
   generateDashboardInsights,
-  getAvailableBalanceCents,
+  getAvailableBalanceBreakdown,
   getMonthMetrics,
   getMonthlyHistory,
   getNetWorthCents,
@@ -44,7 +44,7 @@ import {
 } from '@/lib/analytics';
 import { formatBRL, formatPercent, fromCents, sumCents } from '@/lib/money';
 import { formatDateBR, formatMonthLabel } from '@/lib/date';
-import { CATEGORY_COLORS, RECURRENCE_LABELS } from '@/types/finance';
+import { CATEGORY_COLORS, PAYMENT_METHOD_LABELS, RECURRENCE_LABELS } from '@/types/finance';
 import { Badge, Button, Card, EmptyState, Modal, StatCard } from '@/components/ui/Primitives';
 
 const FALLBACK_COLORS = [
@@ -62,11 +62,14 @@ export const DashboardPage: React.FC = () => {
   const { data, activeMonth, setActiveModule, setQuickTransactionOpen } = useFinance();
   const [expensesModalOpen, setExpensesModalOpen] = useState(false);
   const [expensesModalTab, setExpensesModalTab] = useState<'fixas' | 'todas'>('fixas');
+  const [balanceModalOpen, setBalanceModalOpen] = useState(false);
+  const [balanceModalTab, setBalanceModalTab] = useState<'todos' | 'entradas' | 'saidas'>('todos');
 
   const analytics = useMemo(() => {
     if (!data) return null;
     const monthMetrics = getMonthMetrics(data, activeMonth);
-    const availableCents = getAvailableBalanceCents(data);
+    const balanceBreakdown = getAvailableBalanceBreakdown(data);
+    const availableCents = balanceBreakdown.availableBalanceCents;
     const investedCents = getTotalInvestedCents(data);
     const investmentsCurrentCents = getTotalInvestmentsCurrentCents(data);
     const netWorthCents = getNetWorthCents(data);
@@ -74,6 +77,7 @@ export const DashboardPage: React.FC = () => {
     const insights = generateDashboardInsights(data, activeMonth);
     return {
       monthMetrics,
+      balanceBreakdown,
       availableCents,
       investedCents,
       investmentsCurrentCents,
@@ -87,6 +91,7 @@ export const DashboardPage: React.FC = () => {
 
   const {
     monthMetrics,
+    balanceBreakdown,
     availableCents,
     investedCents,
     investmentsCurrentCents,
@@ -159,6 +164,31 @@ export const DashboardPage: React.FC = () => {
     setExpensesModalOpen(true);
   };
 
+  const openBalanceModal = () => {
+    setBalanceModalTab('todos');
+    setBalanceModalOpen(true);
+  };
+
+  const allBalanceCashOutflows = [
+    ...balanceBreakdown.directOutflowItems,
+    ...balanceBreakdown.invoicePaymentItems,
+  ].sort((a, b) => {
+    const dateCmp = b.date.localeCompare(a.date);
+    if (dateCmp !== 0) return dateCmp;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+
+  const balanceMovements =
+    balanceModalTab === 'entradas'
+      ? balanceBreakdown.incomeItems
+      : balanceModalTab === 'saidas'
+      ? allBalanceCashOutflows
+      : [...balanceBreakdown.incomeItems, ...allBalanceCashOutflows].sort((a, b) => {
+          const dateCmp = b.date.localeCompare(a.date);
+          if (dateCmp !== 0) return dateCmp;
+          return (b.createdAt || '').localeCompare(a.createdAt || '');
+        });
+
   return (
     <div className="space-y-6">
       {/* Saudação e Ações Rápidas */}
@@ -219,6 +249,8 @@ export const DashboardPage: React.FC = () => {
           title="Saldo Total Disponível"
           value={formatBRL(availableCents)}
           subtitle={hasAnyData ? 'Conta corrente + carteira' : 'Sem movimentações cadastradas'}
+          actionHint="Ver cálculo →"
+          onClick={openBalanceModal}
           icon={<Wallet className="h-5 w-5" />}
           tone={availableCents > 0 ? 'info' : availableCents < 0 ? 'negative' : 'default'}
         />
@@ -670,6 +702,241 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
       </Card>
+      {/* Modal Detalhamento do Saldo Total Disponível */}
+      <Modal
+        open={balanceModalOpen}
+        onClose={() => setBalanceModalOpen(false)}
+        title="Composição do Saldo Total Disponível"
+        subtitle="Veja exatamente quais lançamentos acumulados em conta corrente e carteira formam este saldo."
+        maxWidth="lg"
+      >
+        <div className="space-y-4">
+          {/* Equação do Saldo */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Saldo Inicial
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-slate-900 dark:text-white">
+                {formatBRL(balanceBreakdown.initialBalanceCents)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                + Receitas ({balanceBreakdown.incomeItems.length})
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-emerald-600 dark:text-emerald-400">
+                +{formatBRL(balanceBreakdown.incomesTotalCents)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-red-200/80 bg-red-50/70 p-3 dark:border-red-900/50 dark:bg-red-950/30">
+              <p className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                - Saídas em Conta ({allBalanceCashOutflows.length})
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-red-600 dark:text-red-400">
+                -{formatBRL(balanceBreakdown.totalOutflowsCents)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-blue-200/80 bg-blue-50/70 p-3 dark:border-blue-900/50 dark:bg-blue-950/30">
+              <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                = Saldo Disponível
+              </p>
+              <p
+                className={`mt-1 tabular-nums text-base font-extrabold ${
+                  balanceBreakdown.availableBalanceCents < 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-blue-700 dark:text-blue-300'
+                }`}
+              >
+                {formatBRL(balanceBreakdown.availableBalanceCents)}
+              </p>
+            </div>
+          </div>
+
+          {/* Explicação clara da regra de cálculo */}
+          <div className="flex items-start gap-2.5 rounded-xl border border-blue-200/70 bg-blue-50/50 px-3.5 py-2.5 text-xs leading-relaxed text-slate-700 dark:border-blue-900/40 dark:bg-blue-950/20 dark:text-slate-300">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+            <div className="space-y-1">
+              <p>
+                <strong>Como é calculado:</strong> considera o <strong>saldo inicial</strong> +{' '}
+                <strong>todas as receitas</strong> de todo o histórico −{' '}
+                <strong>todas as despesas pagas em conta</strong> (PIX, débito, dinheiro, boleto,
+                transferência e faturas de cartão marcadas como pagas).
+              </p>
+              <p className="text-slate-500 dark:text-slate-400">
+                Compras no crédito ainda não pagas, reserva de emergência e investimentos não são
+                descontados ou somados aqui (aparecem no Patrimônio Acumulado).
+                {balanceBreakdown.excludedCreditExpensesCount > 0 && (
+                  <>
+                    {' '}
+                    Há{' '}
+                    <strong>{balanceBreakdown.excludedCreditExpensesCount}</strong> despesa(s)
+                    marcada(s) como cartão de crédito (
+                    {formatBRL(balanceBreakdown.excludedCreditExpensesCents)}) fora deste saldo.
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Abas de filtro */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setBalanceModalTab('todos')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  balanceModalTab === 'todos'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Todos ({balanceBreakdown.incomeItems.length + allBalanceCashOutflows.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBalanceModalTab('entradas')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  balanceModalTab === 'entradas'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Receitas ({balanceBreakdown.incomeItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBalanceModalTab('saidas')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  balanceModalTab === 'saidas'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Saídas ({allBalanceCashOutflows.length})
+              </button>
+            </div>
+
+            {balanceBreakdown.invoicePaymentItems.length > 0 && (
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Inclui {balanceBreakdown.invoicePaymentItems.length} fatura(s) paga(s):{' '}
+                <strong className="tabular-nums text-slate-800 dark:text-slate-100">
+                  {formatBRL(balanceBreakdown.invoicePaymentsTotalCents)}
+                </strong>
+              </span>
+            )}
+          </div>
+
+          {/* Lista detalhada dos valores contados */}
+          {balanceMovements.length === 0 && balanceBreakdown.initialBalanceCents === 0 ? (
+            <EmptyState
+              icon={<Wallet className="h-5 w-5" />}
+              title="Nenhum valor contabilizado ainda"
+              description="Cadastre seu saldo inicial em Configurações ou lance receitas e despesas para acompanhar o saldo disponível."
+            />
+          ) : (
+            <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {balanceModalTab === 'todos' && balanceBreakdown.initialBalanceCents !== 0 && (
+                <div className="flex items-center justify-between gap-3 bg-slate-50/70 px-4 py-3 text-sm dark:bg-slate-800/40">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        Saldo inicial informado
+                      </p>
+                      <Badge tone="info">Configurações</Badge>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Valor base configurado na conta
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 tabular-nums font-bold ${
+                      balanceBreakdown.initialBalanceCents >= 0
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {formatBRL(balanceBreakdown.initialBalanceCents, { showSign: true })}
+                  </span>
+                </div>
+              )}
+
+              {balanceMovements.length === 0 ? (
+                <p className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Nenhum lançamento nesta categoria.
+                </p>
+              ) : (
+                balanceMovements.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-sm transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate font-semibold text-slate-900 dark:text-white">
+                          {tx.description}
+                        </p>
+                        {tx.isInvoicePayment ? (
+                          <Badge tone="purple">Pagamento de fatura</Badge>
+                        ) : tx.type === 'income' ? (
+                          <Badge tone="success">Receita</Badge>
+                        ) : (
+                          <Badge tone="neutral">
+                            {tx.paymentMethod ? PAYMENT_METHOD_LABELS[tx.paymentMethod] : 'Conta'}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {tx.category} • {formatDateBR(tx.date)}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 tabular-nums font-bold ${
+                        tx.type === 'income'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {tx.type === 'income' ? '+' : '-'}
+                      {formatBRL(tx.amountCents)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* Atalhos */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setBalanceModalOpen(false);
+                  setActiveModule('transactions');
+                }}
+              >
+                Gerenciar no Extrato
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setBalanceModalOpen(false);
+                  setActiveModule('settings');
+                }}
+              >
+                Ajustar Saldo Inicial
+              </Button>
+            </div>
+            <Button size="sm" onClick={() => setBalanceModalOpen(false)}>
+              Fechar
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Modal Detalhamento de Despesas Fixas e Parcelas do Mês */}
       <Modal
         open={expensesModalOpen}
