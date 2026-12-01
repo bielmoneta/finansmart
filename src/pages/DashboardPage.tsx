@@ -114,8 +114,12 @@ export const DashboardPage: React.FC = () => {
 
   const recentTx = [...data.transactions]
     .filter((t) => !t.isInvoicePayment)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 6);
+    .sort((a, b) => {
+      const createdCmp = (b.createdAt || '').localeCompare(a.createdAt || '');
+      if (createdCmp !== 0) return createdCmp;
+      return b.date.localeCompare(a.date);
+    })
+    .slice(0, 8);
 
   const tooltipStyle = {
     backgroundColor: data.profile.theme === 'dark' ? '#0f172a' : '#ffffff',

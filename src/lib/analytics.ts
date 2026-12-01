@@ -149,9 +149,74 @@ export function getCardUsedLimitCents(data: UserFinancialData, cardId: string): 
   return used;
 }
 
+export interface MonthTransactionView {
+  transaction: Transaction;
+  effectiveDate: string; // YYYY-MM-DD (data original ou projetada no mês)
+  isProjectedRecurring: boolean;
+  originMonth?: string; // YYYY-MM da data inicial da recorrência
+}
+
+/**
+ * Retorna todas as transações efetivas de um mês (YYYY-MM):
+ * - Transações reais cuja data pertence a `monthKey`.
+ * - Projeções de transações recorrentes (`mensal` ou `anual`) iniciadas em meses anteriores
+ *   (`txMonth < monthKey`), deduplicadas por tipo + descrição para nunca gerar duplicidade.
+ */
+export function getTransactionsForMonth(
+  data: UserFinancialData,
+  monthKey: string
+): MonthTransactionView[] {
+  const direct = data.transactions.filter((t) => t.date.slice(0, 7) === monthKey);
+  const views: MonthTransactionView[] = direct.map((transaction) => ({
+    transaction,
+    effectiveDate: transaction.date,
+    isProjectedRecurring: false,
+  }));
+
+  const existingKeys = new Set(
+    direct
+      .filter((t) => !t.isInvoicePayment)
+      .map((t) => `${t.type}:${t.description.trim().toLowerCase()}`)
+  );
+
+  const recurringCandidates = data.transactions
+    .filter((t) => {
+      if (t.isInvoicePayment) return false;
+      const txMonth = t.date.slice(0, 7);
+      if (txMonth >= monthKey) return false;
+      if (t.recurrence === 'mensal') return true;
+      if (t.recurrence === 'anual') {
+        return txMonth.slice(5, 7) === monthKey.slice(5, 7);
+      }
+      return false;
+    })
+    .sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+  const seenProjected = new Set<string>();
+  for (const tpl of recurringCandidates) {
+    const key = `${tpl.type}:${tpl.description.trim().toLowerCase()}`;
+    if (existingKeys.has(key) || seenProjected.has(key)) continue;
+    seenProjected.add(key);
+    const day = Number(tpl.date.slice(8, 10)) || 1;
+    views.push({
+      transaction: tpl,
+      effectiveDate: clampDayInMonth(monthKey, day),
+      isProjectedRecurring: true,
+      originMonth: tpl.date.slice(0, 7),
+    });
+  }
+
+  return views;
+}
+
 /**
  * Retorna despesas efetivas de um mês (YYYY-MM), evitando duplicidade:
- * - Inclui transações diretas de despesa (exceto pagamentos de fatura de cartão, já contabilizados por parcela/categoria).
+ * - Inclui transações diretas de despesa e recorrências mensais/anuais aplicáveis ao mês
+ *   (exceto pagamentos de fatura de cartão, já contabilizados por parcela/categoria).
  * - Inclui parcelas de compras no cartão alocadas para aquele mês específico.
  */
 export interface EffectiveExpenseItem {
@@ -165,28 +230,25 @@ export interface EffectiveExpenseItem {
   source: 'transaction' | 'card_installment';
   cardName?: string;
   installmentLabel?: string;
+  isProjectedRecurring?: boolean;
 }
 
 export function getEffectiveExpensesForMonth(
   data: UserFinancialData,
   monthKey: string
 ): EffectiveExpenseItem[] {
-  const direct: EffectiveExpenseItem[] = data.transactions
-    .filter(
-      (t) =>
-        t.type === 'expense' &&
-        !t.isInvoicePayment &&
-        t.date.slice(0, 7) === monthKey
-    )
-    .map((t) => ({
-      id: t.id,
+  const direct: EffectiveExpenseItem[] = getTransactionsForMonth(data, monthKey)
+    .filter(({ transaction: t }) => t.type === 'expense' && !t.isInvoicePayment)
+    .map(({ transaction: t, effectiveDate, isProjectedRecurring }) => ({
+      id: isProjectedRecurring ? `rec-${t.id}-${monthKey}` : t.id,
       description: t.description,
       category: t.category,
       amountCents: t.amountCents,
-      date: t.date,
+      date: effectiveDate,
       expenseType: t.expenseType || 'variavel',
       recurrence: t.recurrence,
       source: 'transaction',
+      isProjectedRecurring,
     }));
 
   const cardItems: EffectiveExpenseItem[] = getCardInstallmentsForMonth(data, monthKey).map(
@@ -221,9 +283,11 @@ export interface MonthMetrics {
 }
 
 export function getMonthMetrics(data: UserFinancialData, monthKey: string): MonthMetrics {
-  const incomeTransactions = data.transactions.filter(
-    (t) => t.type === 'income' && t.date.slice(0, 7) === monthKey
-  );
+  const incomeTransactions = getTransactionsForMonth(data, monthKey)
+    .filter(({ transaction: t }) => t.type === 'income')
+    .map(({ transaction, effectiveDate }) =>
+      transaction.date === effectiveDate ? transaction : { ...transaction, date: effectiveDate }
+    );
   const incomeCents = sumCents(incomeTransactions.map((t) => t.amountCents));
 
   const expenseItems = getEffectiveExpensesForMonth(data, monthKey);

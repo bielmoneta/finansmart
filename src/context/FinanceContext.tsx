@@ -560,17 +560,23 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         transactions: [entry, ...prev.transactions],
       }));
       const txMonth = tx.date?.slice(0, 7);
-      const switchedMonth = Boolean(txMonth && /^\d{4}-\d{2}$/.test(txMonth) && txMonth !== activeMonth);
-      if (switchedMonth && txMonth) {
-        setActiveMonth(txMonth);
-      }
+      const isDifferentMonth = Boolean(txMonth && /^\d{4}-\d{2}$/.test(txMonth) && txMonth !== activeMonth);
+      const projectsIntoActiveMonth = Boolean(
+        isDifferentMonth &&
+          txMonth &&
+          txMonth < activeMonth &&
+          (tx.recurrence === 'mensal' ||
+            (tx.recurrence === 'anual' && txMonth.slice(5, 7) === activeMonth.slice(5, 7)))
+      );
+
       showToast({
         type: 'success',
         title: tx.type === 'income' ? 'Receita registrada!' : 'Despesa registrada!',
-        description:
-          switchedMonth && txMonth
-            ? `${tx.description} • exibindo ${formatMonthLabel(txMonth, true)}`
-            : tx.description,
+        description: projectsIntoActiveMonth
+          ? `${tx.description} • recorrente ativa também em ${formatMonthLabel(activeMonth, true)}`
+          : isDifferentMonth && txMonth
+          ? `${tx.description} • salva em ${formatMonthLabel(txMonth, true)} (altere o mês no topo para filtrar)`
+          : tx.description,
       });
     },
     [activeMonth, updateData, showToast]

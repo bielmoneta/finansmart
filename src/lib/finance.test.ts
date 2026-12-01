@@ -334,6 +334,75 @@ describe('Cartões de crédito sem duplicidade de despesas', () => {
     expect(metrics.fixedExpenseCents).toBe(51990);
     expect(metrics.expenseCents).toBe(56490);
   });
+
+  it('projeta despesas e receitas mensais de meses anteriores para o mês atual sem duplicidade', () => {
+    const data = createEmptyUserData({
+      ownerUserId: 'usr-7',
+      name: 'Teste Recorrência',
+      email: 'rec@t.com',
+    });
+    data.transactions.push(
+      {
+        id: 't-rec-1',
+        type: 'expense',
+        description: 'Ser Educacional',
+        amountCents: 3106,
+        category: 'Faculdade e educação',
+        date: '2026-11-30',
+        recurrence: 'mensal',
+        paymentMethod: 'pix',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-12-01T16:50:00Z',
+      },
+      {
+        id: 't-rec-dup',
+        type: 'expense',
+        description: 'Ser Educacional',
+        amountCents: 3106,
+        category: 'Faculdade e educação',
+        date: '2026-11-30',
+        recurrence: 'mensal',
+        paymentMethod: 'pix',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-12-01T16:51:00Z',
+      },
+      {
+        id: 't-unica-nov',
+        type: 'expense',
+        description: 'Compra Única Novembro',
+        amountCents: 10000,
+        category: 'Outros',
+        date: '2026-11-15',
+        recurrence: 'unica',
+        paymentMethod: 'pix',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-11-15T10:00:00Z',
+      },
+      {
+        id: 't-dez',
+        type: 'expense',
+        description: 'Despesa Dezembro',
+        amountCents: 50000,
+        category: 'Moradia',
+        date: '2026-12-05',
+        recurrence: 'unica',
+        paymentMethod: 'pix',
+        expenseType: 'fixa',
+        notes: '',
+        createdAt: '2026-12-05T10:00:00Z',
+      }
+    );
+
+    const decMetrics = getMonthMetrics(data, '2026-12');
+    // Em Dezembro, deve incluir Despesa Dezembro (500,00) + 1 única projeção de Ser Educacional (31,06),
+    // ignorando a compra única de Novembro e sem duplicar a recorrência!
+    expect(decMetrics.expenseCents).toBe(53106);
+    expect(decMetrics.expenseItems.filter((i) => i.description === 'Ser Educacional')).toHaveLength(1);
+    expect(decMetrics.expenseItems.some((i) => i.description === 'Compra Única Novembro')).toBe(false);
+  });
 });
 
 describe('Proteção de rotas privadas e mapeamento (router.ts)', () => {

@@ -21,6 +21,7 @@ import {
 } from '@/types/finance';
 import { formatBRL, sumCents } from '@/lib/money';
 import { formatDateBR, formatMonthLabel } from '@/lib/date';
+import { getTransactionsForMonth, MonthTransactionView } from '@/lib/analytics';
 import { exportTransactionsCSV, MAX_CSV_BYTES, parseTransactionsCSV } from '@/lib/csvAndPdf';
 import { logSecurityEvent } from '@/lib/securityLog';
 import { Badge, Button, Card, EmptyState, Modal, Select } from '@/components/ui/Primitives';
@@ -63,18 +64,26 @@ export const TransactionsPage: React.FC = () => {
     [incomeCategories, expenseCategories]
   );
 
-  const filtered = useMemo(() => {
+  const filtered = useMemo<MonthTransactionView[]>(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
 
-    return data.transactions
-      .filter((t) => {
+    const baseViews: MonthTransactionView[] =
+      periodFilter === 'active_month'
+        ? getTransactionsForMonth(data, activeMonth)
+        : data.transactions.map((transaction) => ({
+            transaction,
+            effectiveDate: transaction.date,
+            isProjectedRecurring: false,
+          }));
+
+    return baseViews
+      .filter(({ transaction: t, effectiveDate }) => {
         if (typeFilter !== 'all' && t.type !== typeFilter) return false;
         if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
-        if (periodFilter === 'active_month' && t.date.slice(0, 7) !== activeMonth) return false;
         if (periodFilter === 'custom') {
-          if (startDate && t.date < startDate) return false;
-          if (endDate && t.date > endDate) return false;
+          if (startDate && effectiveDate < startDate) return false;
+          if (endDate && effectiveDate > endDate) return false;
         }
         if (kindFilter === 'fixa' && t.expenseType !== 'fixa') return false;
         if (kindFilter === 'variavel' && t.expenseType !== 'variavel') return false;
@@ -85,7 +94,11 @@ export const TransactionsPage: React.FC = () => {
         }
         return true;
       })
-      .sort((a, b) => b.date.localeCompare(a.date));
+      .sort((a, b) => {
+        const dateCmp = b.effectiveDate.localeCompare(a.effectiveDate);
+        if (dateCmp !== 0) return dateCmp;
+        return (b.transaction.createdAt || '').localeCompare(a.transaction.createdAt || '');
+      });
   }, [
     data,
     search,
@@ -99,11 +112,15 @@ export const TransactionsPage: React.FC = () => {
   ]);
 
   const totals = useMemo(() => {
-    const incomes = sumCents(filtered.filter((t) => t.type === 'income').map((t) => t.amountCents));
-    const expenses = sumCents(
-      filtered.filter((t) => t.type === 'expense' && !t.isInvoicePayment).map((t) => t.amountCents)
+    const incomes = sumCents(
+      filtered.filter((v) => v.transaction.type === 'income').map((v) => v.transaction.amountCents)
     );
-    const recurringCount = filtered.filter((t) => t.recurrence !== 'unica').length;
+    const expenses = sumCents(
+      filtered
+        .filter((v) => v.transaction.type === 'expense' && !v.transaction.isInvoicePayment)
+        .map((v) => v.transaction.amountCents)
+    );
+    const recurringCount = filtered.filter((v) => v.transaction.recurrence !== 'unica').length;
     return { incomes, expenses, balance: incomes - expenses, recurringCount };
   }, [filtered]);
 
@@ -197,7 +214,9 @@ export const TransactionsPage: React.FC = () => {
                 showToast({ type: 'info', title: 'Nenhuma movimentação filtrada para exportar.' });
                 return;
               }
-              exportTransactionsCSV(filtered);
+              exportTransactionsCSV(
+                filtered.map((v) => ({ ...v.transaction, date: v.effectiveDate }))
+              );
               showToast({ type: 'success', title: 'Arquivo CSV exportado com sucesso!' });
             }}
           >
@@ -386,13 +405,13 @@ export const TransactionsPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filtered.map((tx) => (
+                {filtered.map(({ transaction: tx, effectiveDate, isProjectedRecurring, originMonth }) => (
                   <tr
-                    key={tx.id}
+                    key={isProjectedRecurring ? `rec-${tx.id}-${activeMonth}` : tx.id}
                     className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                   >
                     <td className="px-4 py-3.5 whitespace-nowrap tabular-nums text-xs text-slate-500 dark:text-slate-400">
-                      {formatDateBR(tx.date)}
+                      {formatDateBR(effectiveDate)}
                     </td>
                     <td className="px-4 py-3.5">
                       <div className="flex items-center gap-2">
@@ -433,6 +452,9 @@ export const TransactionsPage: React.FC = () => {
                           <Badge tone="info">
                             <Repeat className="h-3 w-3" />
                             {RECURRENCE_LABELS[tx.recurrence]}
+                            {isProjectedRecurring && originMonth
+                              ? ` (desde ${formatMonthLabel(originMonth, true)})`
+                              : ''}
                           </Badge>
                         )}
                       </div>

@@ -206,6 +206,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </Select>
         </div>
 
+        {(recurrence === 'mensal' || recurrence === 'anual') && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Lançamentos {recurrence === 'mensal' ? 'mensais' : 'anuais'} passam a contar
+            automaticamente nos meses seguintes a partir da data informada.
+          </p>
+        )}
+
         {type === 'expense' && (
           <div className="grid gap-4 sm:grid-cols-2">
             <Select
