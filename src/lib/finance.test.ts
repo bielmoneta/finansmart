@@ -266,6 +266,74 @@ describe('Cartões de crédito sem duplicidade de despesas', () => {
     expect(after.totalCents).toBe(50000);
     expect(data.creditCards[0].limitCents - getCardUsedLimitCents(data, 'c2')).toBe(700000);
   });
+
+  it('consolida despesas fixas diretas e parcelas no cartão em fixedExpenseCents com soma exata', () => {
+    const data = createEmptyUserData({
+      ownerUserId: 'usr-6',
+      name: 'Teste Fixas',
+      email: 'fixas@t.com',
+    });
+    data.transactions.push(
+      {
+        id: 't-fixa',
+        type: 'expense',
+        description: 'Internet Fibra',
+        amountCents: 11990,
+        category: 'Contas e serviços',
+        date: '2026-12-05',
+        recurrence: 'mensal',
+        paymentMethod: 'pix',
+        expenseType: 'fixa',
+        notes: '',
+        createdAt: '2026-12-05T10:00:00Z',
+      },
+      {
+        id: 't-var',
+        type: 'expense',
+        description: 'Lanche',
+        amountCents: 4500,
+        category: 'Alimentação',
+        date: '2026-12-07',
+        recurrence: 'unica',
+        paymentMethod: 'pix',
+        expenseType: 'variavel',
+        notes: '',
+        createdAt: '2026-12-07T10:00:00Z',
+      }
+    );
+    data.creditCards.push({
+      id: 'c3',
+      name: 'Inter',
+      brand: 'Mastercard',
+      color: '#EA580C',
+      limitCents: 500000,
+      closingDay: 25,
+      dueDay: 5,
+    });
+    data.cardPurchases.push({
+      id: 'p3',
+      cardId: 'c3',
+      description: 'Notebook',
+      category: 'Compras pessoais',
+      totalCents: 120000,
+      installments: 3,
+      purchaseDate: '2026-12-02',
+      firstInvoiceMonth: '2026-12',
+    });
+
+    const metrics = getMonthMetrics(data, '2026-12');
+    const fixedItems = metrics.expenseItems.filter((item) => item.expenseType === 'fixa');
+    expect(fixedItems).toHaveLength(2);
+    expect(fixedItems.some((i) => i.source === 'transaction' && i.description === 'Internet Fibra')).toBe(true);
+    expect(
+      fixedItems.some(
+        (i) => i.source === 'card_installment' && i.cardName === 'Inter' && i.installmentLabel === '1/3'
+      )
+    ).toBe(true);
+    expect(sumCents(fixedItems.map((i) => i.amountCents))).toBe(metrics.fixedExpenseCents);
+    expect(metrics.fixedExpenseCents).toBe(51990);
+    expect(metrics.expenseCents).toBe(56490);
+  });
 });
 
 describe('Proteção de rotas privadas e mapeamento (router.ts)', () => {

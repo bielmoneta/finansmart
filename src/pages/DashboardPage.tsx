@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Wallet,
   TrendingUp,
@@ -13,6 +13,8 @@ import {
   CheckCircle2,
   Info,
   Plus,
+  CreditCard,
+  Repeat,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -40,10 +42,10 @@ import {
   getTotalInvestedCents,
   getTotalInvestmentsCurrentCents,
 } from '@/lib/analytics';
-import { formatBRL, formatPercent, fromCents } from '@/lib/money';
+import { formatBRL, formatPercent, fromCents, sumCents } from '@/lib/money';
 import { formatDateBR, formatMonthLabel } from '@/lib/date';
-import { CATEGORY_COLORS } from '@/types/finance';
-import { Badge, Button, Card, EmptyState, StatCard } from '@/components/ui/Primitives';
+import { CATEGORY_COLORS, RECURRENCE_LABELS } from '@/types/finance';
+import { Badge, Button, Card, EmptyState, Modal, StatCard } from '@/components/ui/Primitives';
 
 const FALLBACK_COLORS = [
   '#3B82F6',
@@ -58,6 +60,8 @@ const FALLBACK_COLORS = [
 
 export const DashboardPage: React.FC = () => {
   const { data, activeMonth, setActiveModule, setQuickTransactionOpen } = useFinance();
+  const [expensesModalOpen, setExpensesModalOpen] = useState(false);
+  const [expensesModalTab, setExpensesModalTab] = useState<'fixas' | 'todas'>('fixas');
 
   const analytics = useMemo(() => {
     if (!data) return null;
@@ -131,6 +135,25 @@ export const DashboardPage: React.FC = () => {
   const hasIncomeBase = monthMetrics.incomeCents > 0 || data.profile.monthlyIncomeCents > 0;
   const hasHistoryFlow = history.some((h) => h.incomeCents > 0 || h.expenseCents > 0);
   const hasPatrimonyData = history.some((h) => h.netWorthCents !== 0 || h.balanceCents !== 0);
+
+  const fixedExpenseItems = monthMetrics.expenseItems
+    .filter((item) => item.expenseType === 'fixa')
+    .sort((a, b) => b.amountCents - a.amountCents);
+  const fixedDirectItems = fixedExpenseItems.filter((item) => item.source === 'transaction');
+  const fixedCardItems = fixedExpenseItems.filter((item) => item.source === 'card_installment');
+  const fixedDirectTotalCents = sumCents(fixedDirectItems.map((i) => i.amountCents));
+  const fixedCardTotalCents = sumCents(fixedCardItems.map((i) => i.amountCents));
+
+  const allExpenseItemsSorted = [...monthMetrics.expenseItems].sort(
+    (a, b) => b.amountCents - a.amountCents
+  );
+  const displayedExpenseItems =
+    expensesModalTab === 'fixas' ? fixedExpenseItems : allExpenseItemsSorted;
+
+  const openFixedExpensesModal = () => {
+    setExpensesModalTab('fixas');
+    setExpensesModalOpen(true);
+  };
 
   return (
     <div className="space-y-6">
@@ -214,6 +237,8 @@ export const DashboardPage: React.FC = () => {
               ? `Fixas: ${formatBRL(monthMetrics.fixedExpenseCents)}`
               : 'Nenhuma despesa no mês'
           }
+          actionHint={monthMetrics.expenseCents > 0 ? 'Ver fixas →' : undefined}
+          onClick={openFixedExpensesModal}
           icon={<TrendingDown className="h-5 w-5" />}
           tone={monthMetrics.expenseCents > 0 ? 'negative' : 'default'}
         />
@@ -641,6 +666,181 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
       </Card>
+      {/* Modal Detalhamento de Despesas Fixas e Parcelas do Mês */}
+      <Modal
+        open={expensesModalOpen}
+        onClose={() => setExpensesModalOpen(false)}
+        title={`Despesas Fixas — ${formatMonthLabel(activeMonth)}`}
+        subtitle="Inclui despesas fixas lançadas diretamente e parcelas de compras parceladas no cartão de crédito."
+        maxWidth="lg"
+      >
+        <div className="space-y-4">
+          {/* Resumo das Fixas */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-red-200/80 bg-red-50/70 p-3 dark:border-red-900/50 dark:bg-red-950/30">
+              <p className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                Total de Fixas ({fixedExpenseItems.length})
+              </p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-red-600 dark:text-red-400">
+                {formatBRL(monthMetrics.fixedExpenseCents)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Fixas Diretas ({fixedDirectItems.length})
+              </p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-slate-900 dark:text-white">
+                {formatBRL(fixedDirectTotalCents)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-violet-200/80 bg-violet-50/70 p-3 dark:border-violet-900/50 dark:bg-violet-950/30">
+              <p className="text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                Parcelas no Cartão ({fixedCardItems.length})
+              </p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-violet-700 dark:text-violet-300">
+                {formatBRL(fixedCardTotalCents)}
+              </p>
+            </div>
+          </div>
+
+          {/* Filtro Fixas vs Todas as Despesas do Mês */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setExpensesModalTab('fixas')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  expensesModalTab === 'fixas'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Despesas Fixas ({fixedExpenseItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpensesModalTab('todas')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  expensesModalTab === 'todas'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Todas do mês ({allExpenseItemsSorted.length})
+              </button>
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Total geral do mês:{' '}
+              <strong className="tabular-nums text-slate-800 dark:text-slate-100">
+                {formatBRL(monthMetrics.expenseCents)}
+              </strong>
+            </span>
+          </div>
+
+          {/* Lista detalhada */}
+          {displayedExpenseItems.length === 0 ? (
+            <EmptyState
+              icon={<TrendingDown className="h-5 w-5" />}
+              title={
+                expensesModalTab === 'fixas'
+                  ? 'Nenhuma despesa fixa neste mês'
+                  : 'Nenhuma despesa neste mês'
+              }
+              description={
+                expensesModalTab === 'fixas'
+                  ? 'Despesas marcadas como Fixas e compras parceladas (2x ou mais) no cartão de crédito aparecerão aqui.'
+                  : 'Cadastre uma despesa ou compra no cartão para acompanhar os gastos deste mês.'
+              }
+            />
+          ) : (
+            <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {displayedExpenseItems.map((item) => {
+                const cleanTitle =
+                  item.source === 'card_installment' && item.installmentLabel
+                    ? item.description.replace(` (${item.installmentLabel})`, '')
+                    : item.description;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-sm transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate font-semibold text-slate-900 dark:text-white">
+                          {cleanTitle}
+                        </p>
+                        {item.source === 'card_installment' ? (
+                          <>
+                            <Badge tone="purple">
+                              <CreditCard className="h-3 w-3" />
+                              {item.cardName || 'Cartão'}
+                            </Badge>
+                            {item.installmentLabel && (
+                              <Badge tone="info">Parcela {item.installmentLabel}</Badge>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Badge tone={item.expenseType === 'fixa' ? 'info' : 'warning'}>
+                              {item.expenseType === 'fixa' ? 'Fixa' : 'Variável'}
+                            </Badge>
+                            {item.recurrence !== 'unica' && (
+                              <Badge tone="neutral">
+                                <Repeat className="h-3 w-3" />
+                                {RECURRENCE_LABELS[item.recurrence]}
+                              </Badge>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {item.category} •{' '}
+                        {item.source === 'card_installment'
+                          ? `Compra em ${formatDateBR(item.date)}`
+                          : formatDateBR(item.date)}
+                      </p>
+                    </div>
+                    <span className="shrink-0 tabular-nums font-bold text-red-600 dark:text-red-400">
+                      -{formatBRL(item.amountCents)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Atalhos */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setExpensesModalOpen(false);
+                  setActiveModule('transactions');
+                }}
+              >
+                Ver Receitas e Despesas
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setExpensesModalOpen(false);
+                  setActiveModule('cards');
+                }}
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                Ver Cartões e Parcelas
+              </Button>
+            </div>
+            <Button size="sm" onClick={() => setExpensesModalOpen(false)}>
+              Fechar
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

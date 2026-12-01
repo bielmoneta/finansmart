@@ -293,7 +293,9 @@ export const StatCard: React.FC<{
   icon: React.ReactNode;
   tone?: 'default' | 'positive' | 'negative' | 'info' | 'warning';
   trend?: string;
-}> = ({ title, value, subtitle, icon, tone = 'default', trend }) => {
+  onClick?: () => void;
+  actionHint?: string;
+}> = ({ title, value, subtitle, icon, tone = 'default', trend, onClick, actionHint }) => {
   const iconBg = {
     default: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
     positive: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
@@ -310,8 +312,29 @@ export const StatCard: React.FC<{
     warning: 'text-amber-600 dark:text-amber-400',
   }[tone];
 
+  const interactiveProps = onClick
+    ? {
+        role: 'button' as const,
+        tabIndex: 0,
+        onClick,
+        onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        },
+      }
+    : {};
+
   return (
-    <Card className="flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700">
+    <Card
+      {...interactiveProps}
+      className={cn(
+        'flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700',
+        onClick &&
+          'cursor-pointer hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 active:scale-[0.99]'
+      )}
+    >
       <div className="flex items-start justify-between gap-2">
         <span className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
           {title}
@@ -324,10 +347,16 @@ export const StatCard: React.FC<{
         <div className={cn('tabular-nums text-2xl font-bold tracking-tight', valColor)}>
           {value}
         </div>
-        {(subtitle || trend) && (
+        {(subtitle || trend || actionHint) && (
           <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>{subtitle}</span>
-            {trend && <span className="font-medium">{trend}</span>}
+            {actionHint ? (
+              <span className="shrink-0 font-semibold text-blue-600 dark:text-blue-400">
+                {actionHint}
+              </span>
+            ) : (
+              trend && <span className="font-medium">{trend}</span>
+            )}
           </div>
         )}
       </div>
