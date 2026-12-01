@@ -219,6 +219,53 @@ describe('Cartões de crédito sem duplicidade de despesas', () => {
     expect(getCardUsedLimitCents(data, 'c1')).toBe(60000);
     expect(getAvailableBalanceCents(data)).toBe(170000);
   });
+
+  it('recalcula fechamento, vencimento e limite disponível ao editar o cartão', () => {
+    const data = createEmptyUserData({
+      ownerUserId: 'usr-5',
+      name: 'Teste Edição',
+      email: 'ed@t.com',
+    });
+    data.creditCards.push({
+      id: 'c2',
+      name: 'Nubank',
+      brand: 'Mastercard',
+      color: '#7C3AED',
+      limitCents: 400000,
+      closingDay: 25,
+      dueDay: 5,
+    });
+    data.cardPurchases.push({
+      id: 'p2',
+      cardId: 'c2',
+      description: 'Teclado',
+      category: 'Compras pessoais',
+      totalCents: 100000,
+      installments: 2,
+      purchaseDate: '2026-12-01',
+      firstInvoiceMonth: '2026-12',
+    });
+
+    const before = getCardInvoiceSummary(data, data.creditCards[0], '2026-12');
+    expect(before.closingDate).toBe('2026-11-25');
+    expect(before.dueDate).toBe('2026-12-05');
+
+    // Simula edição do cartão: troca limite, fechamento e dia de vencimento/pagamento
+    data.creditCards[0] = {
+      ...data.creditCards[0],
+      name: 'Nubank Ultravioleta',
+      limitCents: 800000,
+      closingDay: 8,
+      dueDay: 15,
+    };
+
+    const after = getCardInvoiceSummary(data, data.creditCards[0], '2026-12');
+    expect(after.cardName).toBe('Nubank Ultravioleta');
+    expect(after.closingDate).toBe('2026-12-08');
+    expect(after.dueDate).toBe('2026-12-15');
+    expect(after.totalCents).toBe(50000);
+    expect(data.creditCards[0].limitCents - getCardUsedLimitCents(data, 'c2')).toBe(700000);
+  });
 });
 
 describe('Proteção de rotas privadas e mapeamento (router.ts)', () => {

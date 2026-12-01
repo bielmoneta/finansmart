@@ -3,12 +3,14 @@ import {
   CreditCard as CreditCardIcon,
   Plus,
   ShoppingBag,
+  Pencil,
   Trash2,
   CheckCircle2,
   RotateCcw,
   Calendar,
   Info,
 } from 'lucide-react';
+import { CreditCard } from '@/types/finance';
 import {
   ResponsiveContainer,
   BarChart,
@@ -29,6 +31,7 @@ import {
 } from '@/lib/date';
 import {
   formatBRL,
+  formatCentsForInput,
   formatPercent,
   fromCents,
   parseBRLToCents,
@@ -70,6 +73,7 @@ export const CardsPage: React.FC = () => {
     activeMonth,
     expenseCategories,
     addCreditCard,
+    updateCreditCard,
     deleteCreditCard,
     addCardPurchase,
     deleteCardPurchase,
@@ -79,9 +83,10 @@ export const CardsPage: React.FC = () => {
 
   const [selectedCardId, setSelectedCardId] = useState<string>('');
   const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [editingCard, setEditingCard] = useState<CreditCard | null>(null);
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
 
-  // Form Novo Cartão
+  // Form Criar / Editar Cartão
   const [cardName, setCardName] = useState('');
   const [cardBrand, setCardBrand] = useState('Mastercard');
   const [cardColor, setCardColor] = useState('#7C3AED');
@@ -131,6 +136,36 @@ export const CardsPage: React.FC = () => {
 
   const activeInvoice = activeCard ? getCardInvoiceSummary(data, activeCard, activeMonth) : null;
 
+  const openCreateCardModal = () => {
+    setEditingCard(null);
+    setCardName('');
+    setCardBrand('Mastercard');
+    setCardColor('#7C3AED');
+    setCardLimit('');
+    setClosingDay('25');
+    setDueDay('5');
+    setCardError('');
+    setCardModalOpen(true);
+  };
+
+  const openEditCardModal = (card: CreditCard) => {
+    setEditingCard(card);
+    setCardName(card.name);
+    setCardBrand(card.brand);
+    setCardColor(card.color);
+    setCardLimit(formatCentsForInput(card.limitCents));
+    setClosingDay(String(card.closingDay));
+    setDueDay(String(card.dueDay));
+    setCardError('');
+    setCardModalOpen(true);
+  };
+
+  const closeCardModal = () => {
+    setCardModalOpen(false);
+    setEditingCard(null);
+    setCardError('');
+  };
+
   const handleSaveCard = (e: React.FormEvent) => {
     e.preventDefault();
     setCardError('');
@@ -138,8 +173,8 @@ export const CardsPage: React.FC = () => {
     const closeNum = Number(closingDay);
     const dueNum = Number(dueDay);
 
-    if (cardName.trim().length < 2) {
-      setCardError('Informe o nome do cartão.');
+    if (cardName.trim().length < 2 || cardName.trim().length > 60) {
+      setCardError('Informe o nome do cartão (entre 2 e 60 caracteres).');
       return;
     }
     if (containsSensitiveCardNumber(cardName)) {
@@ -152,20 +187,34 @@ export const CardsPage: React.FC = () => {
       setCardError('Informe um limite total válido.');
       return;
     }
-    if (closeNum < 1 || closeNum > 31 || dueNum < 1 || dueNum > 31) {
-      setCardError('Os dias de fechamento e vencimento devem estar entre 1 e 31.');
+    if (
+      !Number.isInteger(closeNum) ||
+      !Number.isInteger(dueNum) ||
+      closeNum < 1 ||
+      closeNum > 31 ||
+      dueNum < 1 ||
+      dueNum > 31
+    ) {
+      setCardError('Os dias de fechamento e vencimento devem ser números inteiros entre 1 e 31.');
       return;
     }
 
-    addCreditCard({
+    const payload = {
       name: cardName.trim(),
       brand: cardBrand,
       color: cardColor,
       limitCents,
       closingDay: closeNum,
       dueDay: dueNum,
-    });
-    setCardModalOpen(false);
+    };
+
+    if (editingCard) {
+      updateCreditCard(editingCard.id, payload);
+    } else {
+      addCreditCard(payload);
+    }
+
+    closeCardModal();
     setCardName('');
     setCardLimit('');
   };
@@ -238,7 +287,7 @@ export const CardsPage: React.FC = () => {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => setCardModalOpen(true)}>
+          <Button variant="outline" size="sm" onClick={openCreateCardModal}>
             <Plus className="h-4 w-4" />
             Novo Cartão
           </Button>
@@ -268,7 +317,7 @@ export const CardsPage: React.FC = () => {
           title="Nenhum cartão cadastrado"
           description="Cadastre seus cartões de crédito com limite, fechamento e vencimento para acompanhar parcelas e faturas futuras."
           action={
-            <Button size="sm" onClick={() => setCardModalOpen(true)}>
+            <Button size="sm" onClick={openCreateCardModal}>
               <Plus className="h-4 w-4" />
               Cadastrar primeiro cartão
             </Button>
@@ -310,17 +359,32 @@ export const CardsPage: React.FC = () => {
                         Fecha dia {card.closingDay} • Vence dia {card.dueDay}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteCreditCard(card.id);
-                      }}
-                      className="rounded-lg p-1.5 text-white/70 hover:bg-white/15 hover:text-white"
-                      title="Remover cartão"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditCardModal(card);
+                        }}
+                        className="cursor-pointer rounded-lg p-1.5 text-white/75 transition-colors hover:bg-white/15 hover:text-white"
+                        title="Editar cartão"
+                        aria-label={`Editar cartão ${card.name}`}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteCreditCard(card.id);
+                        }}
+                        className="cursor-pointer rounded-lg p-1.5 text-white/75 transition-colors hover:bg-white/15 hover:text-white"
+                        title="Remover cartão"
+                        aria-label={`Remover cartão ${card.name}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="space-y-2">
@@ -380,6 +444,16 @@ export const CardsPage: React.FC = () => {
                       Fechamento: {formatDateBR(activeInvoice.closingDate)} • Vencimento:{' '}
                       {formatDateBR(activeInvoice.dueDate)}
                     </p>
+                    <div className="mt-2.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openEditCardModal(activeCard)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Editar cartão
+                      </Button>
+                    </div>
                   </div>
 
                   <div className="text-right">
@@ -533,11 +607,16 @@ export const CardsPage: React.FC = () => {
         </>
       )}
 
-      {/* Modal Novo Cartão */}
+      {/* Modal Criar / Editar Cartão */}
       <Modal
         open={cardModalOpen}
-        onClose={() => setCardModalOpen(false)}
-        title="Cadastrar Cartão de Crédito"
+        onClose={closeCardModal}
+        title={editingCard ? 'Editar Cartão de Crédito' : 'Cadastrar Cartão de Crédito'}
+        subtitle={
+          editingCard
+            ? 'Altere apelido, bandeira, limite total, cor ou dias de fechamento e vencimento.'
+            : undefined
+        }
       >
         <form onSubmit={handleSaveCard} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -546,6 +625,7 @@ export const CardsPage: React.FC = () => {
               placeholder="Ex: Nubank, Inter, Itaú"
               value={cardName}
               onChange={(e) => setCardName(e.target.value)}
+              maxLength={60}
               required
             />
             <Select
@@ -575,20 +655,33 @@ export const CardsPage: React.FC = () => {
               type="number"
               min={1}
               max={31}
+              step={1}
               value={closingDay}
               onChange={(e) => setClosingDay(e.target.value)}
               required
             />
             <Input
-              label="Dia de vencimento"
+              label="Dia de vencimento / pagamento"
               type="number"
               min={1}
               max={31}
+              step={1}
               value={dueDay}
               onChange={(e) => setDueDay(e.target.value)}
               required
             />
           </div>
+
+          {editingCard && (
+            <div className="flex items-start gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2.5 text-xs text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <p>
+                As novas datas de fechamento e vencimento atualizam imediatamente o resumo das
+                faturas e passam a valer para novas compras. Compras já parceladas mantêm a fatura
+                inicial em que foram lançadas.
+              </p>
+            </div>
+          )}
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -613,10 +706,12 @@ export const CardsPage: React.FC = () => {
           {cardError && <p className="text-xs font-medium text-red-600">{cardError}</p>}
 
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setCardModalOpen(false)}>
+            <Button type="button" variant="outline" onClick={closeCardModal}>
               Cancelar
             </Button>
-            <Button type="submit">Cadastrar cartão</Button>
+            <Button type="submit">
+              {editingCard ? 'Salvar alterações' : 'Cadastrar cartão'}
+            </Button>
           </div>
         </form>
       </Modal>
