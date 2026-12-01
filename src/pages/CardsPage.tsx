@@ -55,6 +55,15 @@ const CARD_COLORS = [
   { label: 'Carmesim', hex: '#DC2626' },
 ];
 
+/**
+ * Detecta sequências numéricas semelhantes a números completos de cartão (13 a 19 dígitos)
+ * para evitar que o usuário armazene dados bancários sensíveis em campos de apelido/observação.
+ */
+function containsSensitiveCardNumber(text: string): boolean {
+  const compact = String(text || '').replace(/[\s-]/g, '');
+  return /\d{13,19}/.test(compact);
+}
+
 export const CardsPage: React.FC = () => {
   const {
     data,
@@ -133,6 +142,12 @@ export const CardsPage: React.FC = () => {
       setCardError('Informe o nome do cartão.');
       return;
     }
+    if (containsSensitiveCardNumber(cardName)) {
+      setCardError(
+        'Por segurança, não informe o número completo do cartão. Use apenas um apelido (ex: Nubank, Inter).'
+      );
+      return;
+    }
     if (limitCents <= 0) {
       setCardError('Informe um limite total válido.');
       return;
@@ -179,6 +194,12 @@ export const CardsPage: React.FC = () => {
     const inst = Math.max(1, Math.min(36, Math.floor(Number(purchaseInstallments) || 1)));
     if (purchaseDesc.trim().length < 2) {
       setPurchaseError('Informe a descrição da compra.');
+      return;
+    }
+    if (containsSensitiveCardNumber(purchaseDesc) || containsSensitiveCardNumber(purchaseNotes)) {
+      setPurchaseError(
+        'Por segurança, não insira números completos de cartão, CVV ou credenciais bancárias.'
+      );
       return;
     }
     if (totalCents <= 0) {
@@ -234,9 +255,10 @@ export const CardsPage: React.FC = () => {
       <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
         <p>
-          <strong>Sem duplicidade de gastos:</strong> cada parcela aparece exatamente na fatura e no
-          orçamento do mês correspondente. Ao marcar uma fatura como paga, o limite é liberado e o
-          saldo em conta é atualizado sem somar a despesa duas vezes.
+          <strong>Sem duplicidade e registro manual seguro:</strong> os cartões cadastrados aqui são
+          registros manuais para organização financeira (sem integração bancária automática) — nunca
+          informe número completo, CVV ou senha. Cada parcela aparece na fatura do mês
+          correspondente sem somar a despesa duas vezes ao pagar a fatura.
         </p>
       </div>
 

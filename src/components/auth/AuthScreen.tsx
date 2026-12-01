@@ -17,6 +17,12 @@ import {
 import { useFinance } from '@/context/FinanceContext';
 import { Button, Input } from '@/components/ui/Primitives';
 import { isSupabaseEnabled } from '@/services/supabaseClient';
+import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  validatePasswordPolicy,
+} from '@/services/storage';
+import { logSecurityEvent } from '@/lib/securityLog';
 
 interface AuthScreenProps {
   initialMode: 'login' | 'register' | 'recover';
@@ -43,12 +49,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [cooldownRemaining, setCooldownRemaining] = useState(0);
 
   useEffect(() => {
     setMode(initialMode);
     setError('');
     setInfoMessage('');
   }, [initialMode]);
+
+  useEffect(() => {
+    if (cooldownUntil <= Date.now()) {
+      setCooldownRemaining(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const secs = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      setCooldownRemaining(secs);
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 500);
+    return () => window.clearInterval(timer);
+  }, [cooldownUntil]);
 
   const switchMode = (nextMode: 'login' | 'register' | 'recover') => {
     setMode(nextMode);
@@ -72,8 +95,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
     try {
       if (mode === 'recover') {
         if (recoveryToken) {
-          if (password.length < 6) {
-            setError('A nova senha precisa ter pelo menos 6 caracteres.');
+          const pwCheck = validatePasswordPolicy(password);
+          if (!pwCheck.ok) {
+            setError(pwCheck.error);
             return;
           }
           if (password !== confirmPassword) {
@@ -97,9 +121,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
       }
 
       if (mode === 'login') {
+        if (cooldownUntil > Date.now()) {
+          const secs = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
+          logSecurityEvent('auth_login_throttled', { waitSeconds: secs });
+          setError(`Muitas tentativas seguidas. Aguarde ${secs}s antes de tentar novamente.`);
+          return;
+        }
         const res = await login(email, password);
-        if (!res.ok) setError(res.error || 'Não foi possível autenticar.');
+        if (!res.ok) {
+          const nextAttempts = failedAttempts + 1;
+          setFailedAttempts(nextAttempts);
+          if (nextAttempts >= 3) {
+            const waitSec = nextAttempts === 3 ? 5 : nextAttempts === 4 ? 10 : 30;
+            setCooldownUntil(Date.now() + waitSec * 1000);
+            logSecurityEvent('auth_login_throttled', { attempts: nextAttempts, waitSeconds: waitSec });
+            setError(
+              `${res.error || 'E-mail ou senha incorretos.'} Aguarde ${waitSec}s antes da próxima tentativa.`
+            );
+          } else {
+            setError(res.error || 'Não foi possível autenticar.');
+          }
+        } else {
+          setFailedAttempts(0);
+          setCooldownUntil(0);
+        }
       } else {
+        const pwCheck = validatePasswordPolicy(password);
+        if (!pwCheck.ok) {
+          setError(pwCheck.error);
+          return;
+        }
         const res = await register(name, email, password);
         if (!res.ok) {
           setError(res.error || 'Não foi possível criar sua conta.');
@@ -275,7 +326,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
                     : mode === 'register'
                     ? 'Seu ambiente começa zerado, privado e pronto para registrar suas finanças reais.'
                     : recoveryToken
-                    ? 'Escolha uma nova senha segura com no mínimo 6 caracteres.'
+                    ? `Escolha uma nova senha segura com no mínimo ${MIN_PASSWORD_LENGTH} caracteres.`
                     : 'Informe o e-mail da sua conta para receber o link de redefinição de senha.'}
                 </p>
               </div>
@@ -310,12 +361,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
                       label={recoveryToken ? 'Nova senha' : 'Senha'}
                       type={showPassword ? 'text' : 'password'}
                       placeholder={
-                        mode === 'register' || recoveryToken ? 'Mínimo 6 caracteres' : 'Sua senha'
+                        mode === 'register' || recoveryToken
+                          ? `Mínimo ${MIN_PASSWORD_LENGTH} caracteres`
+                          : 'Sua senha'
                       }
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
-                      minLength={6}
+                      minLength={mode === 'login' ? 1 : MIN_PASSWORD_LENGTH}
+                      maxLength={MAX_PASSWORD_LENGTH}
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     />
                     <button
@@ -337,7 +391,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     required
-                    minLength={6}
+                    minLength={MIN_PASSWORD_LENGTH}
+                    maxLength={MAX_PASSWORD_LENGTH}
                     autoComplete="new-password"
                   />
                 )}
@@ -367,9 +422,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ initialMode }) => {
                   </div>
                 )}
 
-                <Button type="submit" className="w-full" size="lg" disabled={submitting}>
+                <Button
+                  type="submit"
+                  className="w-full"
+                  size="lg"
+                  disabled={submitting || (mode === 'login' && cooldownRemaining > 0)}
+                >
                   {submitting
                     ? 'Processando...'
+                    : mode === 'login' && cooldownRemaining > 0
+                    ? `Aguarde ${cooldownRemaining}s...`
                     : mode === 'login'
                     ? 'Entrar no FinanSmart'
                     : mode === 'register'

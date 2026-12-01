@@ -149,8 +149,83 @@ CREATE TABLE IF NOT EXISTS public.paid_invoices (
 CREATE TABLE IF NOT EXISTS public.user_financial_workspaces (
   user_id UUID PRIMARY KEY DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
   payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_workspace_payload_object CHECK (jsonb_typeof(payload) = 'object'),
+  CONSTRAINT chk_workspace_payload_size CHECK (octet_length(payload::text) <= 2097152),
+  CONSTRAINT chk_workspace_owner_consistency CHECK (
+    (NOT (payload ? 'ownerUserId')) OR (payload->>'ownerUserId' = user_id::text)
+  )
 );
+
+-- Triggers de imutabilidade de propriedade (impedem reatribuição de user_id / profiles.id em UPDATE)
+CREATE OR REPLACE FUNCTION public.prevent_owner_reassignment()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+    RAISE EXCEPTION 'Reatribuição de proprietário (user_id) não permitida'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.prevent_owner_reassignment() FROM PUBLIC, anon;
+
+CREATE OR REPLACE FUNCTION public.prevent_profile_id_reassignment()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id THEN
+    RAISE EXCEPTION 'Reatribuição de identificador de perfil não permitida'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.prevent_profile_id_reassignment() FROM PUBLIC, anon;
+
+CREATE TRIGGER trg_immutable_owner_profiles
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_profile_id_reassignment();
+CREATE TRIGGER trg_immutable_owner_workspaces
+  BEFORE UPDATE ON public.user_financial_workspaces
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_transactions
+  BEFORE UPDATE ON public.transactions
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_custom_categories
+  BEFORE UPDATE ON public.custom_categories
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_monthly_budgets
+  BEFORE UPDATE ON public.monthly_budgets
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_recommendation_states
+  BEFORE UPDATE ON public.recommendation_states
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_financial_goals
+  BEFORE UPDATE ON public.financial_goals
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_emergency_reserves
+  BEFORE UPDATE ON public.emergency_reserves
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_investments
+  BEFORE UPDATE ON public.investments
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_credit_cards
+  BEFORE UPDATE ON public.credit_cards
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_card_purchases
+  BEFORE UPDATE ON public.card_purchases
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
+CREATE TRIGGER trg_immutable_owner_paid_invoices
+  BEFORE UPDATE ON public.paid_invoices
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_owner_reassignment();
 
 -- Trigger de inicialização de conta 100% zerada (sem exposição via RPC)
 CREATE OR REPLACE FUNCTION public.handle_new_user()
@@ -187,7 +262,15 @@ CREATE TRIGGER on_auth_user_created
 REVOKE ALL ON public.profiles, public.custom_categories, public.transactions, public.monthly_budgets,
   public.recommendation_states, public.financial_goals, public.emergency_reserves, public.investments,
   public.credit_cards, public.card_purchases, public.paid_invoices, public.user_financial_workspaces
-  FROM anon;
+  FROM anon, PUBLIC;
+
+REVOKE TRUNCATE, TRIGGER, REFERENCES ON public.profiles, public.custom_categories, public.transactions,
+  public.monthly_budgets, public.recommendation_states, public.financial_goals, public.emergency_reserves,
+  public.investments, public.credit_cards, public.card_purchases, public.paid_invoices,
+  public.user_financial_workspaces FROM authenticated;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE TRUNCATE, TRIGGER, REFERENCES ON TABLES FROM authenticated;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.profiles, public.custom_categories, public.transactions,
   public.monthly_budgets, public.recommendation_states, public.financial_goals, public.emergency_reserves,

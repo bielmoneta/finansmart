@@ -1,8 +1,10 @@
 import { AuthUser, UserFinancialData } from '@/types/finance';
 import { createEmptyUserData } from './userFactory';
 import { getPublicTheme } from './storage';
+import { logSecurityEvent } from '@/lib/securityLog';
 
 const SUPABASE_SESSION_KEY = 'finansmart_v1_supabase_session';
+const MAX_WORKSPACE_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB (espelha constraint no PostgreSQL)
 
 export interface SupabaseSession {
   access_token: string;
@@ -33,23 +35,48 @@ function baseHeaders(anonKey: string, accessToken?: string): Record<string, stri
   return headers;
 }
 
-function translateAuthError(message: string): string {
+function getSafeRedirectUrl(path: '/dashboard' | '/recuperar-senha'): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const originUrl = new URL(window.location.origin);
+    const isHttps = originUrl.protocol === 'https:';
+    const isLocalDev =
+      originUrl.protocol === 'http:' &&
+      (originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalDev) return null;
+    return `${originUrl.origin}${path}`;
+  } catch {
+    return null;
+  }
+}
+
+export function translateAuthError(message: string): string {
   const lower = (message || '').toLowerCase();
-  if (lower.includes('invalid login credentials')) return 'E-mail ou senha incorretos.';
+  if (lower.includes('invalid login credentials') || lower.includes('invalid_credentials')) {
+    return 'E-mail ou senha incorretos.';
+  }
   if (lower.includes('email not confirmed')) {
     return 'Confirme seu e-mail pelo link enviado antes de entrar.';
   }
   if (lower.includes('user already registered') || lower.includes('already been registered')) {
     return 'Já existe uma conta cadastrada com este e-mail.';
   }
-  if (lower.includes('password should be at least')) {
-    return 'A senha precisa ter pelo menos 6 caracteres.';
+  if (lower.includes('password should be at least') || lower.includes('weak_password')) {
+    return 'A senha não atende aos requisitos mínimos de segurança (mínimo 8 caracteres).';
+  }
+  if (lower.includes('same_password') || lower.includes('different from the old password')) {
+    return 'A nova senha precisa ser diferente da senha anterior.';
   }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {
     return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
   }
-  if (lower.includes('invalid email')) return 'Informe um endereço de e-mail válido.';
-  return message || 'Não foi possível concluir a operação no servidor de autenticação.';
+  if (lower.includes('invalid email') || lower.includes('unable to validate email')) {
+    return 'Informe um endereço de e-mail válido.';
+  }
+  if (lower.includes('expired') || lower.includes('invalid token') || lower.includes('otp_expired')) {
+    return 'O link de verificação expirou ou é inválido. Solicite um novo link.';
+  }
+  return 'Não foi possível concluir a operação. Verifique os dados informados e tente novamente.';
 }
 
 function mapSupabaseUser(rawUser: {
@@ -158,6 +185,7 @@ export async function getValidSupabaseSession(): Promise<SupabaseSession | null>
   const refreshed = await supabaseRefreshSession(current.refresh_token);
   if (!refreshed) {
     saveStoredSupabaseSession(null);
+    logSecurityEvent('auth_session_expired', { reason: 'refresh_failed' });
     return null;
   }
   return refreshed;
@@ -175,21 +203,22 @@ export async function supabaseSignUp(params: {
   if (!cfg) return { ok: false, error: 'Supabase não configurado.' };
 
   try {
-    const redirectTo = `${window.location.origin}/dashboard`;
-    const res = await fetch(
-      `${cfg.url}/auth/v1/signup?redirect_to=${encodeURIComponent(redirectTo)}`,
-      {
-        method: 'POST',
-        headers: baseHeaders(cfg.anonKey),
-        body: JSON.stringify({
-          email: params.email.trim().toLowerCase(),
-          password: params.password,
-          data: { name: params.name.trim() },
-        }),
-      }
-    );
+    const redirectTo = getSafeRedirectUrl('/dashboard');
+    const signupEndpoint = redirectTo
+      ? `${cfg.url}/auth/v1/signup?redirect_to=${encodeURIComponent(redirectTo)}`
+      : `${cfg.url}/auth/v1/signup`;
+    const res = await fetch(signupEndpoint, {
+      method: 'POST',
+      headers: baseHeaders(cfg.anonKey),
+      body: JSON.stringify({
+        email: params.email.trim().toLowerCase(),
+        password: params.password,
+        data: { name: params.name.trim().slice(0, 100) },
+      }),
+    });
     const json = await res.json();
     if (!res.ok) {
+      logSecurityEvent('auth_signup_failed', { status: res.status });
       return {
         ok: false,
         error: translateAuthError(json?.msg || json?.error_description || json?.message),
@@ -240,6 +269,7 @@ export async function supabaseSignIn(params: {
     });
     const json = await res.json();
     if (!res.ok || !json?.access_token || !json?.user?.id) {
+      logSecurityEvent('auth_login_failed', { mode: 'supabase', status: res.status });
       return {
         ok: false,
         error: translateAuthError(json?.msg || json?.error_description || json?.message),
@@ -288,22 +318,29 @@ export async function supabaseSendPasswordReset(
   }
 
   try {
-    const redirectTo = `${window.location.origin}/recuperar-senha`;
-    const res = await fetch(
-      `${cfg.url}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`,
-      {
-        method: 'POST',
-        headers: baseHeaders(cfg.anonKey),
-        body: JSON.stringify({ email: email.trim().toLowerCase() }),
-      }
-    );
-    if (!res.ok) {
-      const json = await res.json().catch(() => ({}));
+    const redirectTo = getSafeRedirectUrl('/recuperar-senha');
+    const recoverEndpoint = redirectTo
+      ? `${cfg.url}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`
+      : `${cfg.url}/auth/v1/recover`;
+    const res = await fetch(recoverEndpoint, {
+      method: 'POST',
+      headers: baseHeaders(cfg.anonKey),
+      body: JSON.stringify({ email: email.trim().toLowerCase() }),
+    });
+    logSecurityEvent('auth_recovery_requested', { status: res.status });
+    if (res.status === 429) {
       return {
         ok: false,
-        error: translateAuthError(json?.msg || json?.error_description || json?.message),
+        error: 'Muitas solicitações seguidas. Aguarde alguns instantes e tente novamente.',
       };
     }
+    if (!res.ok && res.status >= 500) {
+      return {
+        ok: false,
+        error: 'Serviço temporariamente indisponível. Tente novamente em alguns instantes.',
+      };
+    }
+    // Resposta neutra para evitar enumeração de contas cadastradas
     return { ok: true };
   } catch {
     return { ok: false, error: 'Não foi possível enviar o e-mail de recuperação agora.' };
@@ -399,20 +436,31 @@ export async function supabaseSaveUserData(
   if (!cfg) return false;
 
   try {
+    const scopedPayload = { ...data, ownerUserId: session.user.id };
+    const serialized = JSON.stringify({
+      user_id: session.user.id,
+      payload: scopedPayload,
+      updated_at: new Date().toISOString(),
+    });
+    if (new TextEncoder().encode(serialized).length > MAX_WORKSPACE_PAYLOAD_BYTES) {
+      logSecurityEvent('sync_failed', { reason: 'payload_limit_exceeded' });
+      return false;
+    }
+
     const res = await fetch(`${cfg.url}/rest/v1/user_financial_workspaces?on_conflict=user_id`, {
       method: 'POST',
       headers: {
         ...baseHeaders(cfg.anonKey, session.access_token),
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
-      body: JSON.stringify({
-        user_id: session.user.id,
-        payload: { ...data, ownerUserId: session.user.id },
-        updated_at: new Date().toISOString(),
-      }),
+      body: serialized,
     });
+    if (!res.ok) {
+      logSecurityEvent('sync_failed', { status: res.status });
+    }
     return res.ok;
   } catch {
+    logSecurityEvent('sync_failed', { reason: 'network_error' });
     return false;
   }
 }

@@ -21,7 +21,8 @@ import {
 } from '@/types/finance';
 import { formatBRL, sumCents } from '@/lib/money';
 import { formatDateBR, formatMonthLabel } from '@/lib/date';
-import { exportTransactionsCSV, parseTransactionsCSV } from '@/lib/csvAndPdf';
+import { exportTransactionsCSV, MAX_CSV_BYTES, parseTransactionsCSV } from '@/lib/csvAndPdf';
+import { logSecurityEvent } from '@/lib/securityLog';
 import { Badge, Button, Card, EmptyState, Modal, Select } from '@/components/ui/Primitives';
 import { TransactionModal } from '@/components/transactions/TransactionModal';
 
@@ -122,6 +123,33 @@ export const TransactionsPage: React.FC = () => {
   const handleFileCSV = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
+
+    const isAllowedType =
+      file.name.toLowerCase().endsWith('.csv') ||
+      file.type === 'text/csv' ||
+      file.type === 'text/plain' ||
+      file.type === 'application/vnd.ms-excel';
+    if (!isAllowedType) {
+      logSecurityEvent('import_rejected', { format: 'csv', reason: 'invalid_type' });
+      showToast({
+        type: 'error',
+        title: 'Tipo de arquivo inválido',
+        description: 'Envie apenas arquivos de texto no formato .csv.',
+      });
+      return;
+    }
+
+    if (file.size > MAX_CSV_BYTES) {
+      logSecurityEvent('import_rejected', { format: 'csv', reason: 'oversized' });
+      showToast({
+        type: 'error',
+        title: 'Arquivo muito grande',
+        description: 'O arquivo CSV deve ter no máximo 2 MB.',
+      });
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result || '');
@@ -129,7 +157,6 @@ export const TransactionsPage: React.FC = () => {
       setCsvPreview(parsed);
     };
     reader.readAsText(file, 'utf-8');
-    e.target.value = '';
   };
 
   const confirmImportCSV = () => {

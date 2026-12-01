@@ -1,11 +1,19 @@
 import { AuthUser, UserFinancialData } from '@/types/finance';
 import { createEmptyUserData } from './userFactory';
+import { logSecurityEvent } from '@/lib/securityLog';
 
 const USERS_INDEX_KEY = 'finansmart_v1_users';
 const SESSION_KEY = 'finansmart_v1_session';
 const DATA_PREFIX = 'finansmart_v1_data_';
 const PUBLIC_THEME_KEY = 'finansmart_v1_public_theme';
 const LEGACY_DEMO_USER_ID = 'demo-sandbox-user';
+
+export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 128;
+export const MAX_BACKUP_JSON_BYTES = 5 * 1024 * 1024; // 5 MB
+const PBKDF2_ITERATIONS = 210_000;
+const PBKDF2_PREFIX = 'pbkdf2v1:';
+const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface StoredUserRecord {
   id: string;
@@ -16,10 +24,34 @@ interface StoredUserRecord {
   createdAt: string;
 }
 
-/**
- * Gera hash SHA-256 com salt via Web Crypto API (fallback determinístico caso crypto.subtle não exista).
- */
-async function hashPassword(password: string, salt: string): Promise<string> {
+export function validatePasswordPolicy(
+  password: string
+): { ok: true } | { ok: false; error: string } {
+  if (!password || password.length < MIN_PASSWORD_LENGTH) {
+    return {
+      ok: false,
+      error: `A senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`,
+    };
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return {
+      ok: false,
+      error: `A senha não pode ultrapassar ${MAX_PASSWORD_LENGTH} caracteres.`,
+    };
+  }
+  return { ok: true };
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function legacySha256Hash(password: string, salt: string): Promise<string> {
   const input = `${salt}:${password}`;
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const data = new TextEncoder().encode(input);
@@ -33,6 +65,51 @@ async function hashPassword(password: string, salt: string): Promise<string> {
     hash = (hash * 33) ^ input.charCodeAt(i);
   }
   return (hash >>> 0).toString(16);
+}
+
+/**
+ * Deriva hash forte via PBKDF2-SHA256 (210.000 iterações) com Web Crypto API
+ * para o modo de armazenamento local (usado apenas quando Supabase não está configurado).
+ */
+export async function hashPassword(password: string, salt: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const enc = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const derived = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: enc.encode(`finansmart:v1:${salt}`),
+        iterations: PBKDF2_ITERATIONS,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      256
+    );
+    const hex = Array.from(new Uint8Array(derived))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `${PBKDF2_PREFIX}${hex}`;
+  }
+  return legacySha256Hash(password, salt);
+}
+
+export async function verifyPassword(
+  password: string,
+  salt: string,
+  storedHash: string
+): Promise<boolean> {
+  if (storedHash.startsWith(PBKDF2_PREFIX)) {
+    const derived = await hashPassword(password, salt);
+    return timingSafeEqualStr(derived, storedHash);
+  }
+  const legacy = await legacySha256Hash(password, salt);
+  return timingSafeEqualStr(legacy, storedHash);
 }
 
 export function generateId(prefix = 'id'): string {
@@ -131,14 +208,15 @@ export async function registerUser(params: {
   const email = params.email.trim().toLowerCase();
   const name = params.name.trim();
 
-  if (name.length < 2) {
-    return { ok: false, error: 'Informe seu nome completo (mínimo 2 caracteres).' };
+  if (name.length < 2 || name.length > 100) {
+    return { ok: false, error: 'Informe seu nome completo (entre 2 e 100 caracteres).' };
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return { ok: false, error: 'Informe um endereço de e-mail válido.' };
   }
-  if (params.password.length < 6) {
-    return { ok: false, error: 'A senha precisa ter pelo menos 6 caracteres.' };
+  const pwCheck = validatePasswordPolicy(params.password);
+  if (!pwCheck.ok) {
+    return { ok: false, error: pwCheck.error };
   }
 
   const users = readUsersIndex();
@@ -192,9 +270,16 @@ export async function loginUser(params: {
     return { ok: false, error: 'E-mail ou senha incorretos.' };
   }
 
-  const attemptHash = await hashPassword(params.password, found.salt);
-  if (attemptHash !== found.passwordHash) {
+  const validPassword = await verifyPassword(params.password, found.salt, found.passwordHash);
+  if (!validPassword) {
+    logSecurityEvent('auth_login_failed', { mode: 'local' });
     return { ok: false, error: 'E-mail ou senha incorretos.' };
+  }
+
+  // Migração transparente de hash legado SHA-256 para PBKDF2-SHA256
+  if (!found.passwordHash.startsWith(PBKDF2_PREFIX)) {
+    found.passwordHash = await hashPassword(params.password, found.salt);
+    writeUsersIndex(users);
   }
 
   const authUser: AuthUser = {
@@ -267,28 +352,148 @@ export function saveUserData(userId: string, data: UserFinancialData) {
   localStorage.setItem(`${DATA_PREFIX}${userId}`, JSON.stringify(scoped));
 }
 
+/**
+ * Remove cache financeiro residual do localStorage para o usuário informado
+ * (usado no modo Supabase para evitar dados financeiros persistidos em texto plano no navegador).
+ */
+export function clearCachedUserData(userId?: string | null) {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(`${DATA_PREFIX}${userId}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function sanitizeBackupString(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  return value.replace(/[\x00-\x1F\x7F]/g, ' ').trim().slice(0, maxLen) || fallback;
+}
+
+function isValidISODate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
 export function validateBackupJSON(
   rawText: string
 ): { ok: true; data: UserFinancialData } | { ok: false; error: string } {
+  const byteSize = new TextEncoder().encode(rawText || '').length;
+  if (byteSize === 0) {
+    return { ok: false, error: 'O arquivo de backup está vazio.' };
+  }
+  if (byteSize > MAX_BACKUP_JSON_BYTES) {
+    logSecurityEvent('import_rejected', { format: 'json', reason: 'oversized' });
+    return { ok: false, error: 'O arquivo de backup excede o limite máximo permitido de 5 MB.' };
+  }
+
+  let hasDangerousKey = false;
   try {
-    const parsed = JSON.parse(rawText) as UserFinancialData;
+    const parsed = JSON.parse(rawText, (key, value) => {
+      if (DANGEROUS_JSON_KEYS.has(key)) {
+        hasDangerousKey = true;
+        return undefined;
+      }
+      return value;
+    }) as UserFinancialData;
+
+    if (hasDangerousKey) {
+      logSecurityEvent('import_rejected', { format: 'json', reason: 'dangerous_keys' });
+      return {
+        ok: false,
+        error: 'Arquivo de backup rejeitado por conter chaves estruturais não permitidas.',
+      };
+    }
+
     if (
       !parsed ||
       typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
       !parsed.profile ||
+      typeof parsed.profile !== 'object' ||
       !Array.isArray(parsed.transactions) ||
       !Array.isArray(parsed.goals) ||
       !Array.isArray(parsed.investments) ||
       !Array.isArray(parsed.creditCards)
     ) {
+      logSecurityEvent('import_rejected', { format: 'json', reason: 'invalid_schema' });
       return {
         ok: false,
         error:
           'Arquivo de backup inválido. Certifique-se de importar um JSON exportado pelo FinanSmart.',
       };
     }
-    return { ok: true, data: parsed };
+
+    if (
+      parsed.transactions.length > 10_000 ||
+      parsed.goals.length > 200 ||
+      parsed.investments.length > 500 ||
+      parsed.creditCards.length > 50 ||
+      (Array.isArray(parsed.cardPurchases) && parsed.cardPurchases.length > 5_000) ||
+      (Array.isArray(parsed.customCategories) && parsed.customCategories.length > 200)
+    ) {
+      logSecurityEvent('import_rejected', { format: 'json', reason: 'collection_limit_exceeded' });
+      return {
+        ok: false,
+        error: 'O arquivo de backup excede os limites máximos de registros suportados.',
+      };
+    }
+
+    // Validação e saneamento das movimentações do backup
+    const sanitizedTransactions = [];
+    for (const tx of parsed.transactions) {
+      if (
+        !tx ||
+        typeof tx !== 'object' ||
+        (tx.type !== 'income' && tx.type !== 'expense') ||
+        !Number.isFinite(tx.amountCents) ||
+        tx.amountCents < 0 ||
+        tx.amountCents > 100_000_000_000 ||
+        !isValidISODate(tx.date)
+      ) {
+        logSecurityEvent('import_rejected', { format: 'json', reason: 'invalid_transaction' });
+        return {
+          ok: false,
+          error: 'O backup contém movimentações com formato, data ou valor inválidos.',
+        };
+      }
+      sanitizedTransactions.push({
+        ...tx,
+        id: sanitizeBackupString(tx.id, 64, generateId('tx')),
+        description: sanitizeBackupString(tx.description, 140, 'Movimentação'),
+        category: sanitizeBackupString(tx.category, 60, 'Outros'),
+        notes: sanitizeBackupString(tx.notes, 300, ''),
+        amountCents: Math.round(tx.amountCents),
+      });
+    }
+
+    const sanitizedData: UserFinancialData = {
+      ...parsed,
+      profile: {
+        ...parsed.profile,
+        name: sanitizeBackupString(parsed.profile.name, 100, 'Usuário'),
+        monthlyIncomeCents: Number.isFinite(parsed.profile.monthlyIncomeCents)
+          ? Math.max(0, Math.round(parsed.profile.monthlyIncomeCents))
+          : 0,
+        initialBalanceCents: Number.isFinite(parsed.profile.initialBalanceCents)
+          ? Math.round(parsed.profile.initialBalanceCents)
+          : 0,
+        theme: parsed.profile.theme === 'dark' ? 'dark' : 'light',
+      },
+      transactions: sanitizedTransactions,
+      cardPurchases: Array.isArray(parsed.cardPurchases) ? parsed.cardPurchases : [],
+      customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
+      budgets: parsed.budgets && typeof parsed.budgets === 'object' ? parsed.budgets : {},
+      recommendationStates:
+        parsed.recommendationStates && typeof parsed.recommendationStates === 'object'
+          ? parsed.recommendationStates
+          : {},
+      paidInvoices:
+        parsed.paidInvoices && typeof parsed.paidInvoices === 'object' ? parsed.paidInvoices : {},
+    };
+
+    return { ok: true, data: sanitizedData };
   } catch {
+    logSecurityEvent('import_rejected', { format: 'json', reason: 'parse_error' });
     return { ok: false, error: 'Não foi possível ler o arquivo JSON. Verifique se está íntegro.' };
   }
 }

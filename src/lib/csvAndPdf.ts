@@ -17,9 +17,34 @@ import {
 import { formatDateBR, formatMonthLabel, parseDateBRToISO, todayISO } from './date';
 import { formatBRL, formatPercent, fromCents, parseBRLToCents } from './money';
 
-function escapeCSVField(value: string): string {
-  const safe = String(value ?? '');
-  if (safe.includes(';') || safe.includes('"') || safe.includes('\n')) {
+export const MAX_CSV_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_CSV_ROWS = 5000;
+const MAX_TRANSACTION_AMOUNT_CENTS = 100_000_000_000; // R$ 1.000.000.000,00
+const FORMULA_PREFIX_PATTERN = /^[\s]*[=+\-@]|^[\t\r]/;
+
+function stripControlChars(value: string, maxLen: number): string {
+  return String(value ?? '')
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Neutraliza caracteres iniciais interpretados como fórmulas por Excel/LibreOffice/Google Sheets
+ * (proteção contra CSV Formula Injection — OWASP).
+ */
+export function sanitizeCSVFormulaCell(value: string): string {
+  const normalized = String(value ?? '').replace(/\0/g, '');
+  if (FORMULA_PREFIX_PATTERN.test(normalized)) {
+    return `'${normalized}`;
+  }
+  return normalized;
+}
+
+export function escapeCSVField(value: string): string {
+  const safe = sanitizeCSVFormulaCell(String(value ?? ''));
+  if (safe.includes(';') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
   return safe;
@@ -61,9 +86,9 @@ export function exportTransactionsCSV(transactions: Transaction[], filename = 'f
     t.type === 'income' ? 'Receita' : 'Despesa',
     t.description,
     t.category,
-    fromCents(t.amountCents).toFixed(2).replace('.', ','),
-    t.paymentMethod ? PAYMENT_METHOD_LABELS[t.paymentMethod] : '-',
-    t.type === 'expense' ? (t.expenseType === 'fixa' ? 'Fixa' : 'Variável') : '-',
+    fromCents(Math.abs(t.amountCents)).toFixed(2).replace('.', ','),
+    t.paymentMethod ? PAYMENT_METHOD_LABELS[t.paymentMethod] : 'N/A',
+    t.type === 'expense' ? (t.expenseType === 'fixa' ? 'Fixa' : 'Variável') : 'N/A',
     RECURRENCE_LABELS[t.recurrence] || 'Única',
     t.notes || '',
   ]);
@@ -84,14 +109,32 @@ export interface ParsedCSVResult {
 
 /**
  * Importa movimentações a partir de arquivo CSV (aceita separador ';' ou ',', datas DD/MM/AAAA ou AAAA-MM-DD).
+ * Aplica limites de tamanho, número de linhas, saneamento de texto e validação de intervalos.
  */
 export function parseTransactionsCSV(csvText: string): ParsedCSVResult {
-  const cleanText = csvText.replace(/^\uFEFF/, '').trim();
+  const byteSize = new TextEncoder().encode(csvText || '').length;
+  if (byteSize > MAX_CSV_BYTES) {
+    return {
+      transactions: [],
+      errors: ['O arquivo CSV excede o tamanho máximo permitido de 2 MB.'],
+    };
+  }
+
+  const cleanText = (csvText || '').replace(/^\uFEFF/, '').replace(/\0/g, '').trim();
   const lines = cleanText.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) {
     return {
       transactions: [],
       errors: ['O arquivo CSV precisa conter um cabeçalho e ao menos uma linha de dados.'],
+    };
+  }
+
+  if (lines.length - 1 > MAX_CSV_ROWS) {
+    return {
+      transactions: [],
+      errors: [
+        `O arquivo excede o limite máximo de ${MAX_CSV_ROWS} registros por importação. Divida o arquivo em partes menores.`,
+      ],
     };
   }
 
@@ -134,7 +177,9 @@ export function parseTransactionsCSV(csvText: string): ParsedCSVResult {
     const [rawDate, rawType, rawDesc, rawCat, rawVal, rawPay, rawKind, rawRec, rawNotes] = cols;
     const isoDate = parseDateBRToISO(rawDate);
     if (!isoDate) {
-      errors.push(`Linha ${i + 1}: data inválida ("${rawDate}"). Use DD/MM/AAAA.`);
+      errors.push(
+        `Linha ${i + 1}: data inválida ("${stripControlChars(rawDate, 20)}"). Use DD/MM/AAAA.`
+      );
       continue;
     }
 
@@ -145,17 +190,22 @@ export function parseTransactionsCSV(csvText: string): ParsedCSVResult {
         : 'expense';
 
     const amountCents = Math.abs(parseBRLToCents(rawVal));
-    if (amountCents <= 0) {
-      errors.push(`Linha ${i + 1}: valor inválido ("${rawVal}").`);
+    if (
+      !Number.isFinite(amountCents) ||
+      amountCents <= 0 ||
+      amountCents > MAX_TRANSACTION_AMOUNT_CENTS
+    ) {
+      errors.push(`Linha ${i + 1}: valor inválido ("${stripControlChars(rawVal, 24)}").`);
       continue;
     }
 
-    const description = rawDesc || 'Lançamento importado';
+    const description = stripControlChars(rawDesc, 140) || 'Lançamento importado';
     const defaultCat =
       type === 'income'
         ? DEFAULT_INCOME_CATEGORIES[DEFAULT_INCOME_CATEGORIES.length - 1]
         : DEFAULT_EXPENSE_CATEGORIES[DEFAULT_EXPENSE_CATEGORIES.length - 1];
-    const category = rawCat || defaultCat;
+    const category = stripControlChars(rawCat, 60) || defaultCat;
+    const notes = stripControlChars(rawNotes || '', 300);
 
     const recNorm = (rawRec || '').toLowerCase();
     const recurrence: Transaction['recurrence'] = recNorm.includes('seman')
@@ -191,7 +241,7 @@ export function parseTransactionsCSV(csvText: string): ParsedCSVResult {
       category,
       date: isoDate,
       recurrence,
-      notes: rawNotes || '',
+      notes,
       paymentMethod: type === 'expense' ? paymentMethod : undefined,
       expenseType: type === 'expense' ? expenseType : undefined,
     });

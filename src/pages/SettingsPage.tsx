@@ -12,11 +12,18 @@ import {
   Bell,
   Database,
   LogOut,
+  FileText,
+  Lock,
 } from 'lucide-react';
 import { useFinance } from '@/context/FinanceContext';
 import { formatCentsForInput, parseBRLToCents } from '@/lib/money';
 import { exportTransactionsCSV, triggerFileDownload } from '@/lib/csvAndPdf';
-import { isSupabaseConfigured, validateBackupJSON } from '@/services/storage';
+import {
+  isSupabaseConfigured,
+  MAX_BACKUP_JSON_BYTES,
+  validateBackupJSON,
+} from '@/services/storage';
+import { logSecurityEvent } from '@/lib/securityLog';
 import { todayISO } from '@/lib/date';
 import { TransactionType } from '@/types/finance';
 import { Badge, Button, Card, Input, Select } from '@/components/ui/Primitives';
@@ -31,6 +38,7 @@ export const SettingsPage: React.FC = () => {
     restoreBackupData,
     resetAllRealData,
     logout,
+    navigate,
     showToast,
   } = useFinance();
 
@@ -99,6 +107,30 @@ export const SettingsPage: React.FC = () => {
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
+
+    const isAllowedJson =
+      file.name.toLowerCase().endsWith('.json') || file.type === 'application/json';
+    if (!isAllowedJson) {
+      logSecurityEvent('import_rejected', { format: 'json', reason: 'invalid_type' });
+      showToast({
+        type: 'error',
+        title: 'Tipo de arquivo inválido',
+        description: 'Envie apenas arquivos de backup no formato .json.',
+      });
+      return;
+    }
+
+    if (file.size > MAX_BACKUP_JSON_BYTES) {
+      logSecurityEvent('import_rejected', { format: 'json', reason: 'oversized' });
+      showToast({
+        type: 'error',
+        title: 'Arquivo muito grande',
+        description: 'O arquivo de backup JSON deve ter no máximo 5 MB.',
+      });
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const res = validateBackupJSON(String(reader.result || ''));
@@ -109,7 +141,6 @@ export const SettingsPage: React.FC = () => {
       restoreBackupData(res.data);
     };
     reader.readAsText(file, 'utf-8');
-    e.target.value = '';
   };
 
   return (
@@ -342,8 +373,9 @@ export const SettingsPage: React.FC = () => {
                 Exportação, Backup e Arquitetura de Dados
               </h3>
               <p className="text-xs text-slate-500">
-                Seus dados ficam isolados por usuário no navegador e prontos para sincronização com
-                Supabase (PostgreSQL + RLS).
+                {isSupabaseConfigured()
+                  ? 'Seus dados são armazenados com isolamento por conta (RLS) no PostgreSQL do Supabase, sem espelhamento financeiro em localStorage.'
+                  : 'Modo local isolado por usuário no navegador, pronto para sincronização com Supabase (PostgreSQL + RLS).'}
               </p>
             </div>
           </div>
@@ -414,6 +446,47 @@ export const SettingsPage: React.FC = () => {
           <Button variant="outline" size="sm" onClick={logout}>
             <LogOut className="h-4 w-4" />
             Sair da conta
+          </Button>
+        </div>
+      </Card>
+
+      {/* Privacidade e Direitos do Titular (LGPD) */}
+      <Card>
+        <div className="mb-3 flex items-center gap-2">
+          <Lock className="h-5 w-5 text-emerald-600" />
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Privacidade, Minimização de Dados e LGPD
+            </h3>
+            <p className="text-xs text-slate-500">
+              Transparência sobre os dados armazenados e seus direitos como titular.
+            </p>
+          </div>
+        </div>
+        <ul className="space-y-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          <li>
+            <strong>Minimização:</strong> armazenamos apenas nome, e-mail da conta e os registros
+            financeiros que você lança manualmente. Não coletamos CPF, senhas bancárias, CVV ou
+            números completos de cartões.
+          </li>
+          <li>
+            <strong>Portabilidade e acesso:</strong> você pode exportar todos os seus dados a
+            qualquer momento em JSON ou CSV na seção acima.
+          </li>
+          <li>
+            <strong>Exclusão de registros e conta:</strong> o botão &ldquo;Zerar dados da
+            conta&rdquo; remove seus lançamentos financeiros; para exclusão definitiva da conta de
+            autenticação, consulte o procedimento documentado na Política de Privacidade.
+          </li>
+        </ul>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={() => navigate('/privacidade')}>
+            <FileText className="h-3.5 w-3.5" />
+            Política de Privacidade
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => navigate('/termos')}>
+            <FileText className="h-3.5 w-3.5" />
+            Termos de Uso
           </Button>
         </div>
       </Card>

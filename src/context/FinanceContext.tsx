@@ -19,6 +19,7 @@ import {
 } from '@/types/finance';
 import { currentMonthKey, todayISO } from '@/lib/date';
 import {
+  clearCachedUserData,
   generateId,
   getActiveSession,
   getPublicTheme,
@@ -28,7 +29,9 @@ import {
   registerUser,
   savePublicTheme,
   saveUserData,
+  validatePasswordPolicy,
 } from '@/services/storage';
+import { logSecurityEvent } from '@/lib/securityLog';
 import {
   SupabaseSession,
   getValidSupabaseSession,
@@ -223,6 +226,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
               };
               saveStoredSupabaseSession(sess);
               supabaseSessionRef.current = sess;
+              clearCachedUserData(fetchedUser.id);
               const remoteData = await supabaseLoadUserData(sess);
               if (!active) return;
               setUser(fetchedUser);
@@ -237,6 +241,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           const existing = await getValidSupabaseSession();
           if (existing && active) {
             supabaseSessionRef.current = existing;
+            clearCachedUserData(existing.user.id);
             const remoteData = await supabaseLoadUserData(existing);
             if (!active) return;
             setUser(existing.user);
@@ -299,19 +304,40 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [navigate]
   );
 
-  const persistUserSnapshot = useCallback((userId: string, next: UserFinancialData) => {
-    saveUserData(userId, next);
-    if (isSupabaseEnabled() && supabaseSessionRef.current) {
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = window.setTimeout(async () => {
-        const valid = await getValidSupabaseSession();
-        if (valid) {
+  const persistUserSnapshot = useCallback(
+    (userId: string, next: UserFinancialData) => {
+      if (isSupabaseEnabled()) {
+        // Em modo Supabase, dados financeiros permanecem apenas em memória e PostgreSQL (RLS),
+        // sem espelhamento em texto plano no localStorage.
+        if (!supabaseSessionRef.current) return;
+        if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = window.setTimeout(async () => {
+          const valid = await getValidSupabaseSession();
+          if (!valid) {
+            showToast({
+              type: 'error',
+              title: 'Sessão expirada',
+              description: 'Faça login novamente para sincronizar suas alterações.',
+            });
+            return;
+          }
           supabaseSessionRef.current = valid;
-          await supabaseSaveUserData(valid, next);
-        }
-      }, 350);
-    }
-  }, []);
+          const ok = await supabaseSaveUserData(valid, next);
+          if (!ok) {
+            showToast({
+              type: 'error',
+              title: 'Falha ao sincronizar na nuvem',
+              description: 'Verifique sua conexão e tente novamente.',
+            });
+          }
+        }, 250);
+        return;
+      }
+
+      saveUserData(userId, next);
+    },
+    [showToast]
+  );
 
   const updateData = useCallback(
     (updater: (prev: UserFinancialData) => UserFinancialData) => {
@@ -355,7 +381,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const register = useCallback(
     async (name: string, email: string, password: string) => {
       if (isSupabaseEnabled()) {
-        const res = await supabaseSignUp({ name, email, password });
+        const cleanName = name.trim();
+        if (cleanName.length < 2 || cleanName.length > 100) {
+          return { ok: false, error: 'Informe seu nome completo (entre 2 e 100 caracteres).' };
+        }
+        const pwCheck = validatePasswordPolicy(password);
+        if (!pwCheck.ok) {
+          return { ok: false, error: pwCheck.error };
+        }
+        const res = await supabaseSignUp({ name: cleanName, email, password });
         if (!res.ok) return { ok: false, error: res.error };
         if (res.requiresEmailConfirmation || !res.session) {
           showToast({
@@ -366,6 +400,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return { ok: true, requiresEmailConfirmation: true };
         }
         supabaseSessionRef.current = res.session;
+        clearCachedUserData(res.session.user.id);
         const loaded = await supabaseLoadUserData(res.session);
         setUser(res.session.user);
         setData(loaded);
@@ -414,6 +449,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!recoveryToken) {
         return { ok: false, error: 'Link de recuperação ausente ou expirado. Solicite um novo.' };
       }
+      const pwCheck = validatePasswordPolicy(newPassword);
+      if (!pwCheck.ok) {
+        return { ok: false, error: pwCheck.error };
+      }
       const res = await supabaseUpdatePassword(recoveryToken, newPassword);
       if (res.ok) {
         setRecoveryToken(null);
@@ -430,16 +469,22 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const logout = useCallback(() => {
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
     if (isSupabaseEnabled()) {
+      clearCachedUserData(user?.id);
       void supabaseSignOut();
       supabaseSessionRef.current = null;
     }
+    logSecurityEvent('auth_logout', { mode: isSupabaseEnabled() ? 'supabase' : 'local' });
     logoutUser();
     setUser(null);
     setData(null);
     navigate('/', { replace: true });
     showToast({ type: 'info', title: 'Sessão encerrada com segurança.' });
-  }, [navigate, showToast]);
+  }, [user?.id, navigate, showToast]);
 
   const updateProfile = useCallback(
     (patch: Partial<UserProfile>) => {
