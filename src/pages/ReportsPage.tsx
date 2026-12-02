@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { FileDown, FileSpreadsheet, BarChart3, TrendingUp, PiggyBank, Plus } from 'lucide-react';
+import {
+  FileDown,
+  FileSpreadsheet,
+  BarChart3,
+  TrendingUp,
+  PiggyBank,
+  Plus,
+  CreditCard,
+} from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -16,7 +24,12 @@ import {
   Cell,
 } from 'recharts';
 import { useFinance } from '@/context/FinanceContext';
-import { getMonthMetrics, getMonthlyHistory, getTotalInvestedCents } from '@/lib/analytics';
+import {
+  getCreditCardsOverview,
+  getMonthMetrics,
+  getMonthlyHistory,
+  getTotalInvestedCents,
+} from '@/lib/analytics';
 import { formatMonthLabel, getLastNMonths } from '@/lib/date';
 import { formatBRL, formatPercent, fromCents, percentage, sumCents } from '@/lib/money';
 import { exportFinancialReportPDF, exportTransactionsCSV } from '@/lib/csvAndPdf';
@@ -72,7 +85,10 @@ export const ReportsPage: React.FC = () => {
       .sort((a, b) => b.amountCents - a.amountCents);
 
     const monthSet = new Set(months);
-    const periodTransactions = data.transactions.filter((t) => monthSet.has(t.date.slice(0, 7)));
+    const periodTransactions = data.transactions.filter(
+      (t) => !t.isInvoicePayment && monthSet.has(t.date.slice(0, 7))
+    );
+    const cardsOverview = getCreditCardsOverview(data, months);
 
     const totalAportes = sumCents(
       data.investments.flatMap((inv) =>
@@ -92,6 +108,7 @@ export const ReportsPage: React.FC = () => {
       totalVariable,
       byCategory,
       periodTransactions,
+      cardsOverview,
       totalAportes,
     };
   }, [data, months]);
@@ -114,6 +131,7 @@ export const ReportsPage: React.FC = () => {
     report.totalIncome > 0 ||
     report.totalExpense > 0 ||
     report.totalAportes > 0 ||
+    report.cardsOverview.periodInvoicePaymentsTotalCents > 0 ||
     report.periodTransactions.length > 0;
 
   return (
@@ -182,11 +200,11 @@ export const ReportsPage: React.FC = () => {
           tone={report.totalIncome > 0 ? 'positive' : 'default'}
         />
         <StatCard
-          title="Despesas no Período"
+          title="Despesas de Consumo no Período"
           value={formatBRL(report.totalExpense)}
           subtitle={
             report.totalExpense > 0
-              ? `Média: ${formatBRL(Math.round(report.totalExpense / months.length))}/mês`
+              ? `Média: ${formatBRL(Math.round(report.totalExpense / months.length))}/mês (sem duplicar faturas)`
               : 'Nenhuma despesa registrada'
           }
           icon={<BarChart3 className="h-5 w-5" />}
@@ -217,6 +235,67 @@ export const ReportsPage: React.FC = () => {
           tone={report.totalAportes > 0 ? 'info' : 'default'}
         />
       </div>
+
+      {/* Bloco Separado de Cartões, Faturas e Saídas de Caixa em Pagamentos */}
+      {(data.creditCards.length > 0 || report.cardsOverview.periodInvoicePayments.length > 0) && (
+        <Card>
+          <div className="mb-3 flex items-center gap-2">
+            <CreditCard className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Cartões de Crédito e Pagamentos de Faturas ({periodLabel})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Saídas de caixa para quitação de faturas são acompanhadas separadamente das despesas
+                de consumo.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-teal-200/70 bg-teal-50/50 p-3 dark:border-teal-900/40 dark:bg-teal-950/20">
+              <p className="text-[11px] font-semibold text-teal-800 dark:text-teal-300">
+                Faturas Pagas no Período (Caixa)
+              </p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-teal-700 dark:text-teal-300">
+                {formatBRL(report.cardsOverview.periodInvoicePaymentsTotalCents)}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {report.cardsOverview.periodInvoicePayments.length} pagamento(s) — não somado ao consumo
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+              <p className="text-[11px] font-semibold text-slate-500">Faturas em Aberto</p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-slate-900 dark:text-white">
+                {formatBRL(report.cardsOverview.openInvoicesTotalCents)}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {report.cardsOverview.overdueInvoices.length} atrasada(s) •{' '}
+                {report.cardsOverview.dueSoonInvoices.length} vencendo em 7 dias
+              </p>
+            </div>
+            <div className="rounded-xl border border-violet-200/70 bg-violet-50/50 p-3 dark:border-violet-900/40 dark:bg-violet-950/20">
+              <p className="text-[11px] font-semibold text-violet-800 dark:text-violet-300">
+                Limite Comprometido
+              </p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-violet-700 dark:text-violet-300">
+                {formatBRL(report.cardsOverview.totalUsedLimitCents)}
+              </p>
+              <p className="text-[11px] text-slate-500">Inclui parcelas futuras em aberto</p>
+            </div>
+            <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-3 dark:border-emerald-900/40 dark:bg-emerald-950/20">
+              <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                Limite Disponível
+              </p>
+              <p className="mt-1 tabular-nums text-lg font-bold text-emerald-700 dark:text-emerald-300">
+                {formatBRL(report.cardsOverview.totalAvailableLimitCents)}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Total configurado: {formatBRL(report.cardsOverview.totalLimitCents)}
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {!hasReportData ? (
         <EmptyState

@@ -116,15 +116,22 @@ export interface InvestmentAsset {
   movements: InvestmentMovement[];
 }
 
+export type CreditCardStatus = 'ativo' | 'inativo';
+
 export interface CreditCard {
   id: string;
   name: string;
+  institution?: string;
   brand: string;
   color: string;
   limitCents: number;
   closingDay: number;
   dueDay: number;
+  defaultPaymentAccount?: string;
+  status?: CreditCardStatus;
 }
+
+export type CardPurchaseStatus = 'ativa' | 'cancelada' | 'estornada';
 
 export interface CardPurchase {
   id: string;
@@ -134,16 +141,65 @@ export interface CardPurchase {
   totalCents: number;
   installments: number;
   purchaseDate: string; // YYYY-MM-DD
-  firstInvoiceMonth: string; // YYYY-MM
+  firstInvoiceMonth: string; // YYYY-MM (mês de referência da primeira fatura)
   notes?: string;
+  status?: CardPurchaseStatus;
+  cancelledAt?: string;
+  cancelReason?: string;
 }
 
+/**
+ * Registro legado de quitação integral (mantido para retrocompatibilidade com contas existentes).
+ */
 export interface PaidInvoice {
   key: string; // `${cardId}:${YYYY-MM}`
   cardId: string;
-  month: string; // YYYY-MM
-  paidDate: string; // YYYY-MM-DD
+  month: string; // YYYY-MM (mês de referência da fatura)
+  paidDate: string; // YYYY-MM-DD (data efetiva do pagamento)
   amountCents: number;
+}
+
+export type InvoiceStatus =
+  | 'aberta'
+  | 'fechada'
+  | 'parcialmente_paga'
+  | 'paga'
+  | 'atrasada'
+  | 'futura';
+
+/**
+ * Pagamento individual (integral ou parcial) aplicado a uma fatura de cartão.
+ * Estornos preservam o histórico marcando `reversedAt`.
+ */
+export interface InvoicePayment {
+  id: string;
+  invoiceKey: string; // `${cardId}:${referenceMonth}`
+  cardId: string;
+  referenceMonth: string; // YYYY-MM
+  amountCents: number; // sempre > 0
+  paidDate: string; // YYYY-MM-DD
+  sourceAccount?: string;
+  notes?: string;
+  linkedTransactionId?: string;
+  reversedAt?: string;
+  reversalReason?: string;
+  createdAt: string;
+}
+
+/**
+ * Snapshot imutável das datas de fechamento/vencimento de uma fatura fechada, paga ou histórica,
+ * garantindo que alterações futuras no cartão não alterem retroativamente o histórico.
+ */
+export interface InvoiceCycleSnapshot {
+  key: string; // `${cardId}:${referenceMonth}`
+  cardId: string;
+  referenceMonth: string; // YYYY-MM
+  closingDay: number;
+  dueDay: number;
+  closingDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  chargesCents?: number;
+  lockedAt: string;
 }
 
 export interface CustomCategory {
@@ -187,6 +243,8 @@ export interface UserFinancialData {
   creditCards: CreditCard[];
   cardPurchases: CardPurchase[];
   paidInvoices: Record<string, PaidInvoice>;
+  invoicePayments?: InvoicePayment[];
+  invoiceSnapshots?: Record<string, InvoiceCycleSnapshot>;
   customCategories: CustomCategory[];
 }
 

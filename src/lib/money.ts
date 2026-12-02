@@ -103,7 +103,8 @@ export function formatPercent(value: number, decimals = 1): string {
 
 /**
  * Divide um valor total em centavos em N parcelas exatas sem perder ou inventar centavos.
- * O resto da divisão inteira (em centavos) é alocado nas primeiras parcelas.
+ * Diferenças de arredondamento (resto em centavos) são ajustadas consistentemente na última parcela,
+ * garantindo que a soma das parcelas seja sempre exatamente igual ao valor total.
  */
 export function splitInstallmentsCents(totalCents: number, installments: number): number[] {
   const safeTotal = Math.max(0, Math.round(totalCents));
@@ -111,7 +112,7 @@ export function splitInstallmentsCents(totalCents: number, installments: number)
   const base = Math.floor(safeTotal / count);
   const remainder = safeTotal - base * count;
 
-  return Array.from({ length: count }, (_, idx) => base + (idx < remainder ? 1 : 0));
+  return Array.from({ length: count }, (_, idx) => (idx === count - 1 ? base + remainder : base));
 }
 
 export interface CompoundInterestPoint {

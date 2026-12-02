@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   AuthUser,
   CardPurchase,
+  CardPurchaseStatus,
   CreditCard,
   CustomCategory,
   DEFAULT_EXPENSE_CATEGORIES,
@@ -17,6 +18,13 @@ import {
   UserFinancialData,
   UserProfile,
 } from '@/types/finance';
+import {
+  applyCardPurchaseCancellation,
+  applyCardUpdatePreservingHistory,
+  applyInvoicePayment,
+  applyInvoicePaymentReversal,
+  RegisterInvoicePaymentParams,
+} from '@/lib/cardDomain';
 import { currentMonthKey, formatMonthLabel, todayISO } from '@/lib/date';
 import {
   clearCachedUserData,
@@ -141,7 +149,16 @@ interface FinanceContextValue {
   updateCreditCard: (id: string, patch: Partial<CreditCard>) => void;
   deleteCreditCard: (id: string) => void;
   addCardPurchase: (purchase: Omit<CardPurchase, 'id'>) => void;
+  cancelCardPurchase: (
+    id: string,
+    status?: Extract<CardPurchaseStatus, 'cancelada' | 'estornada'>,
+    reason?: string
+  ) => void;
   deleteCardPurchase: (id: string) => void;
+  registerInvoicePayment: (
+    params: RegisterInvoicePaymentParams
+  ) => { ok: true } | { ok: false; error: string };
+  reverseInvoicePayment: (paymentId: string, reason?: string) => void;
   payCardInvoice: (cardId: string, month: string, amountCents: number, paidDate?: string) => void;
   unpayCardInvoice: (cardId: string, month: string) => void;
 
@@ -919,11 +936,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateCreditCard = useCallback(
     (id: string, patch: Partial<CreditCard>) => {
-      updateData((prev) => ({
-        ...prev,
-        creditCards: prev.creditCards.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-      }));
-      showToast({ type: 'success', title: 'Cartão atualizado!' });
+      updateData((prev) => applyCardUpdatePreservingHistory(prev, id, patch));
+      showToast({
+        type: 'success',
+        title: 'Cartão atualizado!',
+        description: 'Faturas fechadas e históricas foram preservadas.',
+      });
     },
     [updateData, showToast]
   );
@@ -944,7 +962,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (purchase: Omit<CardPurchase, 'id'>) => {
       updateData((prev) => ({
         ...prev,
-        cardPurchases: [{ ...purchase, id: generateId('cp') }, ...prev.cardPurchases],
+        cardPurchases: [
+          { ...purchase, status: purchase.status || 'ativa', id: generateId('cp') },
+          ...prev.cardPurchases,
+        ],
       }));
       showToast({
         type: 'success',
@@ -952,7 +973,23 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         description:
           purchase.installments > 1
             ? `Parcelada em ${purchase.installments}x distribuídas nas faturas correspondentes.`
-            : 'Alocada na fatura correspondente.',
+            : 'Alocada na fatura correspondente ao ciclo de fechamento.',
+      });
+    },
+    [updateData, showToast]
+  );
+
+  const cancelCardPurchase = useCallback(
+    (
+      id: string,
+      status: Extract<CardPurchaseStatus, 'cancelada' | 'estornada'> = 'estornada',
+      reason?: string
+    ) => {
+      updateData((prev) => applyCardPurchaseCancellation(prev, id, status, reason));
+      showToast({
+        type: 'info',
+        title: status === 'estornada' ? 'Compra estornada!' : 'Compra cancelada!',
+        description: 'O histórico foi preservado e o limite do cartão foi atualizado.',
       });
     },
     [updateData, showToast]
@@ -960,69 +997,77 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteCardPurchase = useCallback(
     (id: string) => {
-      updateData((prev) => ({
-        ...prev,
-        cardPurchases: prev.cardPurchases.filter((p) => p.id !== id),
-      }));
-      showToast({ type: 'info', title: 'Compra no cartão removida.' });
+      cancelCardPurchase(id, 'estornada', 'Estorno registrado pelo usuário');
+    },
+    [cancelCardPurchase]
+  );
+
+  const registerInvoicePayment = useCallback(
+    (params: RegisterInvoicePaymentParams): { ok: true } | { ok: false; error: string } => {
+      if (!user || !dataRef.current) {
+        return { ok: false, error: 'Sessão não carregada.' };
+      }
+      const res = applyInvoicePayment(dataRef.current, params, generateId);
+      if (!res.ok) {
+        showToast({ type: 'error', title: 'Pagamento não registrado', description: res.error });
+        return { ok: false, error: res.error };
+      }
+      dataRef.current = res.data;
+      setData(res.data);
+      persistUserSnapshot(user.id, res.data);
+      showToast({
+        type: 'success',
+        title:
+          res.remainingCents === 0 ? 'Fatura quitada integralmente!' : 'Pagamento parcial registrado!',
+        description:
+          res.remainingCents === 0
+            ? 'Limite liberado e saldo em conta atualizado sem duplicar despesas.'
+            : 'Saldo da fatura e limite disponível atualizados sem duplicar despesas.',
+      });
+      return { ok: true };
+    },
+    [user, persistUserSnapshot, showToast]
+  );
+
+  const reverseInvoicePayment = useCallback(
+    (paymentId: string, reason?: string) => {
+      updateData((prev) => applyInvoicePaymentReversal(prev, paymentId, reason));
+      showToast({
+        type: 'info',
+        title: 'Pagamento de fatura estornado.',
+        description: 'O registro foi preservado no histórico e o saldo/limite foram recalculados.',
+      });
     },
     [updateData, showToast]
   );
 
   const payCardInvoice = useCallback(
     (cardId: string, month: string, amountCents: number, paidDate = todayISO()) => {
-      const key = `${cardId}:${month}`;
-      updateData((prev) => {
-        const card = prev.creditCards.find((c) => c.id === cardId);
-        const alreadyHasTx = prev.transactions.some((t) => t.linkedInvoiceKey === key);
-        const paymentTx: Transaction | null =
-          !alreadyHasTx && amountCents > 0
-            ? {
-                id: generateId('tx'),
-                type: 'expense',
-                description: `Pagamento Fatura ${card?.name || 'Cartão'} (${month})`,
-                amountCents,
-                category: 'Contas e serviços',
-                date: paidDate,
-                recurrence: 'unica',
-                paymentMethod: 'pix',
-                expenseType: 'fixa',
-                notes: 'Pagamento de fatura registrado automaticamente (sem duplicidade nas despesas mensais).',
-                isInvoicePayment: true,
-                linkedInvoiceKey: key,
-                createdAt: new Date().toISOString(),
-              }
-            : null;
-
-        return {
-          ...prev,
-          paidInvoices: {
-            ...prev.paidInvoices,
-            [key]: { key, cardId, month, paidDate, amountCents },
-          },
-          transactions: paymentTx ? [paymentTx, ...prev.transactions] : prev.transactions,
-        };
-      });
-      showToast({
-        type: 'success',
-        title: 'Fatura marcada como paga!',
-        description: 'Limite liberado e saldo em conta atualizado sem duplicar despesas.',
+      registerInvoicePayment({
+        cardId,
+        referenceMonth: month,
+        amountCents,
+        paidDate,
       });
     },
-    [updateData, showToast]
+    [registerInvoicePayment]
   );
 
   const unpayCardInvoice = useCallback(
     (cardId: string, month: string) => {
       const key = `${cardId}:${month}`;
       updateData((prev) => {
-        const nextPaid = { ...prev.paidInvoices };
-        delete nextPaid[key];
-        return {
-          ...prev,
-          paidInvoices: nextPaid,
-          transactions: prev.transactions.filter((t) => t.linkedInvoiceKey !== key),
-        };
+        const activeIds = (prev.invoicePayments || [])
+          .filter((p) => p.invoiceKey === key && !p.reversedAt)
+          .map((p) => p.id);
+        let next = prev;
+        if (activeIds.length > 0) {
+          for (const pid of activeIds) {
+            next = applyInvoicePaymentReversal(next, pid, 'Estorno de fatura');
+          }
+          return next;
+        }
+        return applyInvoicePaymentReversal(next, `legacy-pay-${key}`, 'Estorno de fatura');
       });
       showToast({ type: 'info', title: 'Pagamento de fatura estornado.' });
     },
@@ -1148,7 +1193,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     updateCreditCard,
     deleteCreditCard,
     addCardPurchase,
+    cancelCardPurchase,
     deleteCardPurchase,
+    registerInvoicePayment,
+    reverseInvoicePayment,
     payCardInvoice,
     unpayCardInvoice,
     addCustomCategory,

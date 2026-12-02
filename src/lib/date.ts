@@ -126,14 +126,57 @@ export function clampDayInMonth(monthKey: string, day: number): string {
 }
 
 /**
- * Determina em qual fatura (YYYY-MM) cai a primeira parcela de uma compra no cartão,
- * considerando o dia de fechamento da fatura.
+ * Determina o mês de referência (YYYY-MM) da primeira fatura de uma compra no cartão,
+ * considerando o dia de fechamento configurado (com tratamento para meses curtos).
+ *
+ * Regra explícita e consistente para compra no dia exato do fechamento:
+ * - Compras realizadas ANTES do dia de fechamento (dia < fechamento efetivo do mês) entram na fatura do mês da compra.
+ * - Compras realizadas NO DIA do fechamento ou APÓS (dia >= fechamento efetivo do mês) entram na fatura seguinte.
+ *   Exemplo (fechamento dia 25): 05/12 -> Dez/2026; 20/12 -> Dez/2026; 25/12 -> Jan/2027; 26/12 -> Jan/2027.
  */
 export function resolveFirstInvoiceMonth(purchaseDateISO: string, closingDay: number): string {
   const monthKey = purchaseDateISO.slice(0, 7);
-  const day = Number(purchaseDateISO.slice(8, 10));
-  if (day >= closingDay) {
+  const purchaseDay = Number(purchaseDateISO.slice(8, 10));
+  const maxDay = daysInMonth(monthKey);
+  const effectiveClosingDay = Math.max(1, Math.min(Math.floor(closingDay), maxDay));
+  if (purchaseDay >= effectiveClosingDay) {
     return shiftMonthKey(monthKey, 1);
   }
   return monthKey;
+}
+
+/**
+ * Calcula as datas exatas de fechamento e vencimento para uma fatura dado seu mês de referência (YYYY-MM),
+ * separando mês de referência da fatura e mês de pagamento/vencimento.
+ *
+ * Regra de vencimento:
+ * - Se `dueDay <= closingDay` (ex.: fecha dia 25, vence dia 10), o vencimento ocorre no mês SEGUINTE
+ *   ao mês de referência (ex.: Fatura Dezembro/2026 fecha em 25/12/2026 e vence em 10/01/2027).
+ * - Se `dueDay > closingDay` (ex.: fecha dia 05, vence dia 15), o vencimento ocorre no MESMO mês
+ *   de referência (ex.: Fatura Dezembro/2026 fecha em 05/12/2026 e vence em 15/12/2026).
+ * - Meses curtos (ex.: dia 31 em fevereiro) são ajustados automaticamente para o último dia válido do mês.
+ */
+export function computeInvoiceCycleDates(
+  referenceMonth: string,
+  closingDay: number,
+  dueDay: number
+): { closingDate: string; dueDate: string; dueMonth: string } {
+  const safeClosing = Math.max(1, Math.min(31, Math.floor(closingDay)));
+  const safeDue = Math.max(1, Math.min(31, Math.floor(dueDay)));
+  const closingDate = clampDayInMonth(referenceMonth, safeClosing);
+  const dueMonth = safeDue <= safeClosing ? shiftMonthKey(referenceMonth, 1) : referenceMonth;
+  const dueDate = clampDayInMonth(dueMonth, safeDue);
+  return { closingDate, dueDate, dueMonth };
+}
+
+/**
+ * Retorna a diferença em dias corridos entre duas datas ISO (`toISO - fromISO`).
+ */
+export function daysBetweenISO(fromISO: string, toISO: string): number {
+  const [fy, fm, fd] = fromISO.slice(0, 10).split('-').map(Number);
+  const [ty, tm, td] = toISO.slice(0, 10).split('-').map(Number);
+  if (!fy || !ty) return 0;
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  return Math.round((toUtc - fromUtc) / 86_400_000);
 }

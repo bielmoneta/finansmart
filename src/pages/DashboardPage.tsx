@@ -36,6 +36,7 @@ import { useFinance } from '@/context/FinanceContext';
 import {
   generateDashboardInsights,
   getAvailableBalanceBreakdown,
+  getCreditCardsOverview,
   getMonthMetrics,
   getMonthlyHistory,
   getNetWorthCents,
@@ -69,6 +70,7 @@ export const DashboardPage: React.FC = () => {
     if (!data) return null;
     const monthMetrics = getMonthMetrics(data, activeMonth);
     const balanceBreakdown = getAvailableBalanceBreakdown(data);
+    const cardsOverview = getCreditCardsOverview(data, [activeMonth]);
     const availableCents = balanceBreakdown.availableBalanceCents;
     const investedCents = getTotalInvestedCents(data);
     const investmentsCurrentCents = getTotalInvestmentsCurrentCents(data);
@@ -78,6 +80,7 @@ export const DashboardPage: React.FC = () => {
     return {
       monthMetrics,
       balanceBreakdown,
+      cardsOverview,
       availableCents,
       investedCents,
       investmentsCurrentCents,
@@ -92,6 +95,7 @@ export const DashboardPage: React.FC = () => {
   const {
     monthMetrics,
     balanceBreakdown,
+    cardsOverview,
     availableCents,
     investedCents,
     investmentsCurrentCents,
@@ -348,6 +352,95 @@ export const DashboardPage: React.FC = () => {
           tone={investmentsCurrentCents > 0 ? 'positive' : 'default'}
         />
       </div>
+
+      {/* Painel Separado de Cartões, Faturas e Pagamentos (não somado às despesas de consumo) */}
+      {(data.creditCards.length > 0 || cardsOverview.periodInvoicePayments.length > 0) && (
+        <Card>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-500/15 dark:text-violet-400">
+                <CreditCard className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Cartões de Crédito e Faturas
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Faturas, limites e quitações exibidos separadamente das despesas de consumo (sem duplicidade).
+                </p>
+              </div>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setActiveModule('cards')}>
+              Gerenciar cartões
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+              <p className="text-[11px] font-semibold text-slate-500">Faturas em Aberto</p>
+              <p className="mt-1 tabular-nums text-base font-bold text-slate-900 dark:text-white">
+                {formatBRL(cardsOverview.openInvoicesTotalCents)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                {cardsOverview.openInvoices.length} fatura(s) pendente(s)
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 p-3 dark:border-amber-900/40 dark:bg-amber-950/20">
+              <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                Próximas (7 dias)
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-amber-700 dark:text-amber-300">
+                {data.profile.notifications.invoiceDueAlerts
+                  ? formatBRL(cardsOverview.dueSoonTotalCents)
+                  : 'Alertas off'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-700/80 dark:text-amber-300/80">
+                {data.profile.notifications.invoiceDueAlerts
+                  ? `${cardsOverview.dueSoonInvoices.length} vencendo em breve`
+                  : 'Ative em Configurações'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-red-200/80 bg-red-50/60 p-3 dark:border-red-900/40 dark:bg-red-950/20">
+              <p className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                Faturas Atrasadas
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-red-600 dark:text-red-400">
+                {formatBRL(cardsOverview.overdueTotalCents)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-red-600/80 dark:text-red-300/80">
+                {cardsOverview.overdueInvoices.length} vencida(s)
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-teal-200/80 bg-teal-50/60 p-3 dark:border-teal-900/40 dark:bg-teal-950/20">
+              <p className="text-[11px] font-semibold text-teal-800 dark:text-teal-300">
+                Pagas em {formatMonthLabel(activeMonth, true)}
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-teal-700 dark:text-teal-300">
+                {formatBRL(cardsOverview.periodInvoicePaymentsTotalCents)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-teal-700/80 dark:text-teal-300/80">
+                Saída de caixa (não duplica)
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-violet-200/80 bg-violet-50/60 p-3 dark:border-violet-900/40 dark:bg-violet-950/20">
+              <p className="text-[11px] font-semibold text-violet-800 dark:text-violet-300">
+                Limite Disponível
+              </p>
+              <p className="mt-1 tabular-nums text-base font-bold text-violet-700 dark:text-violet-300">
+                {formatBRL(cardsOverview.totalAvailableLimitCents)}
+              </p>
+              <p className="mt-0.5 tabular-nums text-[11px] text-violet-700/80 dark:text-violet-300/80">
+                Uso: {formatBRL(cardsOverview.totalUsedLimitCents)} / {formatBRL(cardsOverview.totalLimitCents)}
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {/* Resumo Inteligente (100% dados reais) */}
       <Card>

@@ -6,9 +6,11 @@ import {
   ArrowDownCircle,
   CreditCard,
   Target,
+  CheckCircle2,
+  CalendarClock,
 } from 'lucide-react';
 import { useFinance } from '@/context/FinanceContext';
-import { getCardInvoiceSummary } from '@/lib/analytics';
+import { getCardInvoiceSummary, getNormalizedInvoicePayments } from '@/lib/analytics';
 import {
   clampDayInMonth,
   currentMonthKey,
@@ -16,6 +18,7 @@ import {
   firstDayOfWeekInMonth,
   formatDateBR,
   formatMonthLabel,
+  shiftMonthKey,
   todayISO,
 } from '@/lib/date';
 import { formatBRL } from '@/lib/money';
@@ -26,7 +29,7 @@ interface CalendarEvent {
   date: string; // YYYY-MM-DD
   title: string;
   amountCents: number;
-  kind: 'income' | 'expense' | 'card_due' | 'goal_deadline';
+  kind: 'income' | 'expense' | 'card_close' | 'card_due' | 'card_payment' | 'goal_deadline';
   status?: string;
 }
 
@@ -75,22 +78,77 @@ export const CalendarPage: React.FC = () => {
       });
     }
 
-    // 3. Vencimentos de faturas de cartão no mês ativo
+    // 3. Fechamentos e vencimentos de faturas de cartão que caem no mês ativo
+    // (ex.: Fatura de Dezembro/2026 fecha em 25/12/2026 e vence em 10/01/2027)
+    const candidateRefMonths = [
+      shiftMonthKey(activeMonth, -1),
+      activeMonth,
+      shiftMonthKey(activeMonth, 1),
+    ];
+    const seenCardEvents = new Set<string>();
+
     for (const card of data.creditCards) {
-      const invoice = getCardInvoiceSummary(data, card, activeMonth);
-      if (invoice.totalCents > 0) {
-        list.push({
-          id: `inv-${invoice.key}`,
-          date: invoice.dueDate,
-          title: `Vencimento Fatura ${card.name}`,
-          amountCents: invoice.totalCents,
-          kind: 'card_due',
-          status: invoice.status === 'paga' ? 'Paga' : 'Pendente',
-        });
+      for (const refMonth of candidateRefMonths) {
+        const invoice = getCardInvoiceSummary(data, card, refMonth);
+        const refLabel = formatMonthLabel(refMonth, true);
+
+        if (invoice.closingDate.slice(0, 7) === activeMonth && (invoice.totalCents > 0 || (card.status || 'ativo') === 'ativo')) {
+          const closeId = `close-${invoice.key}`;
+          if (!seenCardEvents.has(closeId)) {
+            seenCardEvents.add(closeId);
+            list.push({
+              id: closeId,
+              date: invoice.closingDate,
+              title: `Fechamento ${card.name} (${refLabel})`,
+              amountCents: invoice.totalCents,
+              kind: 'card_close',
+              status: `Fatura ref. ${formatMonthLabel(refMonth)} • vence ${formatDateBR(invoice.dueDate)}`,
+            });
+          }
+        }
+
+        if (invoice.dueDate.slice(0, 7) === activeMonth && invoice.totalCents > 0) {
+          const dueId = `due-${invoice.key}`;
+          if (!seenCardEvents.has(dueId)) {
+            seenCardEvents.add(dueId);
+            const statusText =
+              invoice.status === 'paga'
+                ? 'Paga'
+                : invoice.status === 'atrasada'
+                ? `Atrasada • em aberto ${formatBRL(invoice.remainingCents)}`
+                : invoice.status === 'parcialmente_paga'
+                ? `Parcialmente paga • resta ${formatBRL(invoice.remainingCents)}`
+                : `Pendente (Ref. ${refLabel})`;
+            list.push({
+              id: dueId,
+              date: invoice.dueDate,
+              title: `Vencimento ${card.name} (${refLabel})`,
+              amountCents: invoice.remainingCents > 0 ? invoice.remainingCents : invoice.totalCents,
+              kind: 'card_due',
+              status: statusText,
+            });
+          }
+        }
       }
     }
 
-    // 4. Metas com prazo neste mês
+    // 4. Pagamentos de faturas registrados com data efetiva neste mês
+    const cardNameMap = new Map(data.creditCards.map((c) => [c.id, c.name]));
+    for (const pay of getNormalizedInvoicePayments(data)) {
+      if (pay.reversedAt) continue;
+      if (pay.paidDate.slice(0, 7) !== activeMonth) continue;
+      const cardName = cardNameMap.get(pay.cardId) || 'Cartão';
+      list.push({
+        id: `invpay-${pay.id}`,
+        date: pay.paidDate,
+        title: `Pagamento Fatura ${cardName} (${formatMonthLabel(pay.referenceMonth, true)})`,
+        amountCents: pay.amountCents,
+        kind: 'card_payment',
+        status: pay.sourceAccount ? `Quitado via ${pay.sourceAccount}` : 'Pagamento registrado',
+      });
+    }
+
+    // 5. Metas com prazo neste mês
     for (const g of data.goals) {
       if (g.deadlineDate.slice(0, 7) === activeMonth) {
         list.push({
@@ -120,13 +178,20 @@ export const CalendarPage: React.FC = () => {
     eventsByDate.set(ev.date, arr);
   }
 
-  // Alertas de vencimentos pendentes próximos (hoje até +10 dias)
-  const upcomingAlerts = events.filter(
-    (ev) =>
-      (ev.kind === 'card_due' || ev.kind === 'expense') &&
-      ev.status !== 'Paga' &&
-      ev.date >= today
-  );
+  const invoiceDueAlertsEnabled = data.profile.notifications.invoiceDueAlerts;
+
+  // Alertas de vencimentos pendentes próximos ou atrasados (respeita preferência do usuário para faturas)
+  const upcomingAlerts = events.filter((ev) => {
+    if (ev.status === 'Paga') return false;
+    if (ev.kind === 'card_due') {
+      if (!invoiceDueAlertsEnabled) return false;
+      return true;
+    }
+    if (ev.kind === 'expense') {
+      return ev.date >= today;
+    }
+    return false;
+  });
 
   const selectedDayEvents = eventsByDate.get(selectedDate) || [];
 
@@ -136,8 +201,12 @@ export const CalendarPage: React.FC = () => {
         return 'bg-emerald-500 text-white';
       case 'expense':
         return 'bg-red-500 text-white';
+      case 'card_close':
+        return 'bg-violet-600 text-white';
       case 'card_due':
         return 'bg-amber-500 text-white';
+      case 'card_payment':
+        return 'bg-teal-600 text-white';
       case 'goal_deadline':
         return 'bg-blue-600 text-white';
     }
@@ -178,7 +247,13 @@ export const CalendarPage: React.FC = () => {
             <span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Contas / Despesas
           </span>
           <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="h-2.5 w-2.5 rounded-full bg-violet-600" /> Fechamento de Fatura
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium">
             <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Vencimento de Cartão
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="h-2.5 w-2.5 rounded-full bg-teal-600" /> Pagamento de Fatura
           </span>
           <span className="inline-flex items-center gap-1.5 font-medium">
             <span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Prazos de Metas
@@ -281,8 +356,12 @@ export const CalendarPage: React.FC = () => {
                       ? ArrowUpCircle
                       : ev.kind === 'expense'
                       ? ArrowDownCircle
+                      : ev.kind === 'card_close'
+                      ? CalendarClock
                       : ev.kind === 'card_due'
                       ? CreditCard
+                      : ev.kind === 'card_payment'
+                      ? CheckCircle2
                       : Target;
                   return (
                     <div
@@ -296,8 +375,12 @@ export const CalendarPage: React.FC = () => {
                               ? 'text-emerald-500'
                               : ev.kind === 'expense'
                               ? 'text-red-500'
+                              : ev.kind === 'card_close'
+                              ? 'text-violet-500'
                               : ev.kind === 'card_due'
                               ? 'text-amber-500'
+                              : ev.kind === 'card_payment'
+                              ? 'text-teal-500'
                               : 'text-blue-500'
                           }`}
                         />

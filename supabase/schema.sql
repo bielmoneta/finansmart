@@ -113,11 +113,14 @@ CREATE TABLE IF NOT EXISTS public.credit_cards (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
+  institution TEXT NOT NULL DEFAULT '',
   brand TEXT NOT NULL DEFAULT 'Mastercard',
   color TEXT NOT NULL DEFAULT '#1E293B',
-  limit_cents BIGINT NOT NULL CHECK (limit_cents >= 0),
+  limit_cents BIGINT NOT NULL CHECK (limit_cents > 0),
   closing_day INTEGER NOT NULL CHECK (closing_day BETWEEN 1 AND 31),
   due_day INTEGER NOT NULL CHECK (due_day BETWEEN 1 AND 31),
+  default_payment_account TEXT NOT NULL DEFAULT 'Conta corrente / Carteira',
+  status TEXT NOT NULL DEFAULT 'ativo' CHECK (status IN ('ativo', 'inativo')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -132,6 +135,39 @@ CREATE TABLE IF NOT EXISTS public.card_purchases (
   purchase_date DATE NOT NULL,
   first_invoice_month CHAR(7) NOT NULL,
   notes TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ativa' CHECK (status IN ('ativa', 'cancelada', 'estornada')),
+  cancelled_at TIMESTAMPTZ,
+  cancel_reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.card_invoices (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+  card_id UUID NOT NULL REFERENCES public.credit_cards(id) ON DELETE CASCADE,
+  reference_month CHAR(7) NOT NULL CHECK (reference_month ~ '^\d{4}-\d{2}$'),
+  closing_day INTEGER NOT NULL CHECK (closing_day BETWEEN 1 AND 31),
+  due_day INTEGER NOT NULL CHECK (due_day BETWEEN 1 AND 31),
+  closing_date DATE NOT NULL,
+  due_date DATE NOT NULL,
+  charges_cents BIGINT NOT NULL DEFAULT 0 CHECK (charges_cents >= 0),
+  locked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (user_id, card_id, reference_month)
+);
+
+CREATE TABLE IF NOT EXISTS public.invoice_payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+  card_id UUID NOT NULL REFERENCES public.credit_cards(id) ON DELETE CASCADE,
+  invoice_id UUID REFERENCES public.card_invoices(id) ON DELETE SET NULL,
+  invoice_key TEXT NOT NULL,
+  reference_month CHAR(7) NOT NULL CHECK (reference_month ~ '^\d{4}-\d{2}$'),
+  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  paid_date DATE NOT NULL,
+  source_account TEXT NOT NULL DEFAULT 'Conta corrente / Carteira',
+  notes TEXT NOT NULL DEFAULT '',
+  reversed_at TIMESTAMPTZ,
+  reversal_reason TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -261,21 +297,22 @@ CREATE TRIGGER on_auth_user_created
 
 REVOKE ALL ON public.profiles, public.custom_categories, public.transactions, public.monthly_budgets,
   public.recommendation_states, public.financial_goals, public.emergency_reserves, public.investments,
-  public.credit_cards, public.card_purchases, public.paid_invoices, public.user_financial_workspaces
+  public.credit_cards, public.card_purchases, public.card_invoices, public.invoice_payments,
+  public.paid_invoices, public.user_financial_workspaces
   FROM anon, PUBLIC;
 
 REVOKE TRUNCATE, TRIGGER, REFERENCES ON public.profiles, public.custom_categories, public.transactions,
   public.monthly_budgets, public.recommendation_states, public.financial_goals, public.emergency_reserves,
-  public.investments, public.credit_cards, public.card_purchases, public.paid_invoices,
-  public.user_financial_workspaces FROM authenticated;
+  public.investments, public.credit_cards, public.card_purchases, public.card_invoices,
+  public.invoice_payments, public.paid_invoices, public.user_financial_workspaces FROM authenticated;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE TRUNCATE, TRIGGER, REFERENCES ON TABLES FROM authenticated;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.profiles, public.custom_categories, public.transactions,
   public.monthly_budgets, public.recommendation_states, public.financial_goals, public.emergency_reserves,
-  public.investments, public.credit_cards, public.card_purchases, public.paid_invoices,
-  public.user_financial_workspaces TO authenticated;
+  public.investments, public.credit_cards, public.card_purchases, public.card_invoices,
+  public.invoice_payments, public.paid_invoices, public.user_financial_workspaces TO authenticated;
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles FORCE ROW LEVEL SECURITY;
@@ -297,6 +334,10 @@ ALTER TABLE public.credit_cards ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.credit_cards FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.card_purchases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.card_purchases FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.card_invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.card_invoices FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.invoice_payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.invoice_payments FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.paid_invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.paid_invoices FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.user_financial_workspaces ENABLE ROW LEVEL SECURITY;
@@ -342,6 +383,14 @@ CREATE POLICY "Usuário acessa apenas suas compras no cartão"
   ON public.card_purchases FOR ALL TO authenticated
   USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
 
+CREATE POLICY "Usuário acessa apenas suas faturas"
+  ON public.card_invoices FOR ALL TO authenticated
+  USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+
+CREATE POLICY "Usuário acessa apenas seus pagamentos de fatura"
+  ON public.invoice_payments FOR ALL TO authenticated
+  USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+
 CREATE POLICY "Usuário acessa apenas suas faturas pagas"
   ON public.paid_invoices FOR ALL TO authenticated
   USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
@@ -357,4 +406,8 @@ CREATE INDEX IF NOT EXISTS idx_investments_user ON public.investments (user_id);
 CREATE INDEX IF NOT EXISTS idx_credit_cards_user ON public.credit_cards (user_id);
 CREATE INDEX IF NOT EXISTS idx_card_purchases_user_card ON public.card_purchases (user_id, card_id);
 CREATE INDEX IF NOT EXISTS idx_card_purchases_card ON public.card_purchases (card_id);
+CREATE INDEX IF NOT EXISTS idx_card_invoices_user_card_ref ON public.card_invoices (user_id, card_id, reference_month DESC);
+CREATE INDEX IF NOT EXISTS idx_card_invoices_user_due ON public.card_invoices (user_id, due_date);
+CREATE INDEX IF NOT EXISTS idx_invoice_payments_user_card_ref ON public.invoice_payments (user_id, card_id, reference_month);
+CREATE INDEX IF NOT EXISTS idx_invoice_payments_user_paid_date ON public.invoice_payments (user_id, paid_date DESC);
 CREATE INDEX IF NOT EXISTS idx_paid_invoices_card ON public.paid_invoices (card_id);

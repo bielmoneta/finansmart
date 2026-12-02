@@ -489,6 +489,11 @@ export function validateBackupJSON(
           : {},
       paidInvoices:
         parsed.paidInvoices && typeof parsed.paidInvoices === 'object' ? parsed.paidInvoices : {},
+      invoicePayments: Array.isArray(parsed.invoicePayments) ? parsed.invoicePayments : [],
+      invoiceSnapshots:
+        parsed.invoiceSnapshots && typeof parsed.invoiceSnapshots === 'object'
+          ? parsed.invoiceSnapshots
+          : {},
     };
 
     return { ok: true, data: sanitizedData };

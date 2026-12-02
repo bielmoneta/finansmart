@@ -46,6 +46,8 @@ export function createEmptyUserData(params: {
     creditCards: [],
     cardPurchases: [],
     paidInvoices: {},
+    invoicePayments: [],
+    invoiceSnapshots: {},
     customCategories: [],
   };
 }

@@ -1,13 +1,17 @@
 import {
-  CardPurchase,
+  CardPurchaseStatus,
   CreditCard,
   ESSENTIAL_EXPENSE_CATEGORIES,
+  InvoicePayment,
+  InvoiceStatus,
   Transaction,
   UserFinancialData,
 } from '@/types/finance';
 import {
   clampDayInMonth,
+  computeInvoiceCycleDates,
   currentMonthKey,
+  daysBetweenISO,
   daysInMonth,
   formatMonthLabel,
   getLastNMonths,
@@ -25,39 +29,144 @@ export interface CardInstallmentEntry {
   installmentNumber: number;
   totalInstallments: number;
   amountCents: number;
-  invoiceMonth: string; // YYYY-MM
+  invoiceMonth: string; // YYYY-MM (mês de referência da fatura)
   purchaseDate: string;
   isPaid: boolean;
+  purchaseStatus: CardPurchaseStatus;
+  cancelledAt?: string;
+  cancelReason?: string;
 }
 
 export interface CardInvoiceSummary {
-  key: string; // `${cardId}:${month}`
+  key: string; // `${cardId}:${referenceMonth}`
   cardId: string;
   cardName: string;
   cardColor: string;
-  month: string; // YYYY-MM
+  month: string; // YYYY-MM (mês de referência da fatura)
   closingDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
+  dueMonth: string; // YYYY-MM (mês em que a fatura vence)
+  purchasesTotalCents: number;
+  chargesCents: number;
   totalCents: number;
+  paidCents: number;
+  remainingCents: number;
+  overpaidCents: number;
   items: CardInstallmentEntry[];
-  status: 'paga' | 'fechada' | 'aberta' | 'futura';
+  cancelledItems: CardInstallmentEntry[];
+  payments: InvoicePayment[];
+  activePayments: InvoicePayment[];
+  status: InvoiceStatus;
+  isLocked: boolean;
   paidDate?: string;
 }
 
+export interface CardLimitBreakdown {
+  cardId: string;
+  limitCents: number;
+  usedLimitCents: number;
+  availableLimitCents: number;
+  currentInvoiceRemainingCents: number;
+  futureInstallmentsCents: number;
+  previousOpenCents: number;
+}
+
+export interface CreditCardsOverview {
+  totalLimitCents: number;
+  totalUsedLimitCents: number;
+  totalAvailableLimitCents: number;
+  openInvoices: CardInvoiceSummary[];
+  openInvoicesTotalCents: number;
+  dueSoonInvoices: CardInvoiceSummary[];
+  dueSoonTotalCents: number;
+  overdueInvoices: CardInvoiceSummary[];
+  overdueTotalCents: number;
+  periodInvoicePayments: InvoicePayment[];
+  periodInvoicePaymentsTotalCents: number;
+}
+
 /**
- * Gera todas as parcelas de todas as compras no cartão alocadas para um determinado mês de fatura (YYYY-MM).
- * Garante divisão exata em centavos sem duplicidade.
+ * Unifica os pagamentos de faturas modernos (`invoicePayments`) com registros legados (`paidInvoices`),
+ * preservando integralmente históricos salvos em versões anteriores sem duplicidade.
+ */
+export function getNormalizedInvoicePayments(data: UserFinancialData): InvoicePayment[] {
+  const modern = Array.isArray(data.invoicePayments) ? data.invoicePayments : [];
+  const modernKeys = new Set(modern.map((p) => p.invoiceKey));
+  const legacyConverted: InvoicePayment[] = [];
+
+  for (const legacy of Object.values(data.paidInvoices || {})) {
+    if (!legacy || modernKeys.has(legacy.key) || legacy.amountCents <= 0) continue;
+    legacyConverted.push({
+      id: `legacy-pay-${legacy.key}`,
+      invoiceKey: legacy.key,
+      cardId: legacy.cardId,
+      referenceMonth: legacy.month,
+      amountCents: legacy.amountCents,
+      paidDate: legacy.paidDate,
+      sourceAccount: 'Conta corrente / Carteira',
+      notes: 'Pagamento registrado anteriormente',
+      createdAt: `${legacy.paidDate}T12:00:00.000Z`,
+    });
+  }
+
+  return [...modern, ...legacyConverted].sort((a, b) => {
+    const dateCmp = b.paidDate.localeCompare(a.paidDate);
+    if (dateCmp !== 0) return dateCmp;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+}
+
+/**
+ * Valida uma tentativa de pagamento de fatura (integral ou parcial).
+ * Rejeita valores <= 0, datas inválidas, faturas sem saldo e valores superiores ao saldo em aberto.
+ */
+export function validateInvoicePayment(
+  invoice: CardInvoiceSummary,
+  amountCents: number,
+  paidDate: string
+): { ok: true } | { ok: false; error: string } {
+  if (!Number.isFinite(amountCents) || !Number.isInteger(amountCents) || amountCents <= 0) {
+    return { ok: false, error: 'Informe um valor de pagamento positivo maior que R$ 0,00.' };
+  }
+  if (!paidDate || !/^\d{4}-\d{2}-\d{2}$/.test(paidDate)) {
+    return { ok: false, error: 'Informe uma data efetiva de pagamento válida.' };
+  }
+  if (invoice.totalCents <= 0 || invoice.remainingCents <= 0) {
+    return { ok: false, error: 'Esta fatura não possui saldo em aberto para pagamento.' };
+  }
+  if (amountCents > invoice.remainingCents) {
+    return {
+      ok: false,
+      error: `O valor informado (${formatBRL(amountCents)}) excede o saldo em aberto da fatura (${formatBRL(invoice.remainingCents)}). Registre até o saldo restante.`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Gera todas as parcelas das compras no cartão alocadas para um mês de referência (YYYY-MM).
+ * Por padrão retorna somente compras ativas (ignorando compras estornadas/canceladas).
  */
 export function getCardInstallmentsForMonth(
   data: UserFinancialData,
   monthKey: string,
-  cardIdFilter?: string
+  cardIdFilter?: string,
+  options?: { includeCancelled?: boolean }
 ): CardInstallmentEntry[] {
   const cardMap = new Map<string, CreditCard>(data.creditCards.map((c) => [c.id, c]));
+  const paymentsByKey = new Map<string, number>();
+  for (const p of getNormalizedInvoicePayments(data)) {
+    if (p.reversedAt) continue;
+    paymentsByKey.set(p.invoiceKey, (paymentsByKey.get(p.invoiceKey) || 0) + p.amountCents);
+  }
+
   const entries: CardInstallmentEntry[] = [];
 
   for (const purchase of data.cardPurchases) {
     if (cardIdFilter && purchase.cardId !== cardIdFilter) continue;
+    const purchaseStatus: CardPurchaseStatus = purchase.status || 'ativa';
+    if (!options?.includeCancelled && purchaseStatus !== 'ativa') continue;
+
     const card = cardMap.get(purchase.cardId);
     if (!card) continue;
 
@@ -78,7 +187,10 @@ export function getCardInstallmentsForMonth(
           amountCents: installmentAmounts[i],
           invoiceMonth: monthKey,
           purchaseDate: purchase.purchaseDate,
-          isPaid: Boolean(data.paidInvoices[key]),
+          isPaid: (paymentsByKey.get(key) || 0) > 0 && Boolean(data.paidInvoices[key]),
+          purchaseStatus,
+          cancelledAt: purchase.cancelledAt,
+          cancelReason: purchase.cancelReason,
         });
       }
     }
@@ -88,32 +200,60 @@ export function getCardInstallmentsForMonth(
 }
 
 /**
- * Calcula resumo completo da fatura de um cartão em um determinado mês.
+ * Calcula resumo completo da fatura de um cartão para um mês de referência (YYYY-MM).
+ * Respeita snapshots congelados de faturas históricas e separa mês de referência, fechamento e vencimento.
  */
 export function getCardInvoiceSummary(
   data: UserFinancialData,
   card: CreditCard,
-  monthKey: string
+  monthKey: string,
+  todayOverride?: string
 ): CardInvoiceSummary {
-  const items = getCardInstallmentsForMonth(data, monthKey, card.id);
-  const totalCents = sumCents(items.map((i) => i.amountCents));
+  const allEntries = getCardInstallmentsForMonth(data, monthKey, card.id, {
+    includeCancelled: true,
+  });
+  const items = allEntries.filter((e) => e.purchaseStatus === 'ativa');
+  const cancelledItems = allEntries.filter((e) => e.purchaseStatus !== 'ativa');
   const key = `${card.id}:${monthKey}`;
-  const paid = data.paidInvoices[key];
 
-  // Se o fechamento é depois do vencimento (ex: fecha dia 25, vence dia 05), o fechamento ocorre no mês anterior
-  const closingMonth = card.closingDay > card.dueDay ? shiftMonthKey(monthKey, -1) : monthKey;
-  const closingDate = clampDayInMonth(closingMonth, card.closingDay);
-  const dueDate = clampDayInMonth(monthKey, card.dueDay);
+  const snapshot = data.invoiceSnapshots?.[key];
+  const computed = computeInvoiceCycleDates(monthKey, card.closingDay, card.dueDay);
+  const closingDate = snapshot?.closingDate || computed.closingDate;
+  const dueDate = snapshot?.dueDate || computed.dueDate;
+  const dueMonth = dueDate.slice(0, 7);
 
-  const today = todayISO();
-  let status: CardInvoiceSummary['status'] = 'aberta';
-  if (paid) {
+  const purchasesTotalCents = sumCents(items.map((i) => i.amountCents));
+  const chargesCents = Math.max(0, snapshot?.chargesCents || 0);
+  const totalCents = purchasesTotalCents + chargesCents;
+
+  const payments = getNormalizedInvoicePayments(data).filter((p) => p.invoiceKey === key);
+  const activePayments = payments.filter((p) => !p.reversedAt);
+  const paidCents = sumCents(activePayments.map((p) => p.amountCents));
+  const remainingCents = Math.max(0, totalCents - paidCents);
+  const overpaidCents = Math.max(0, paidCents - totalCents);
+
+  const today = todayOverride || todayISO();
+  const currentMonth = today.slice(0, 7);
+
+  let status: InvoiceStatus = 'aberta';
+  if (totalCents > 0 && remainingCents === 0) {
     status = 'paga';
-  } else if (today > closingDate) {
+  } else if (remainingCents > 0 && today > dueDate) {
+    status = 'atrasada';
+  } else if (paidCents > 0 && remainingCents > 0) {
+    status = 'parcialmente_paga';
+  } else if (today >= closingDate) {
     status = 'fechada';
-  } else if (monthKey > currentMonthKey()) {
+  } else if (monthKey > currentMonth) {
     status = 'futura';
   }
+
+  const isLocked = Boolean(snapshot) || activePayments.length > 0 || today >= closingDate;
+
+  const itemsWithPaidFlag = items.map((item) => ({
+    ...item,
+    isPaid: status === 'paga',
+  }));
 
   return {
     key,
@@ -123,30 +263,166 @@ export function getCardInvoiceSummary(
     month: monthKey,
     closingDate,
     dueDate,
+    dueMonth,
+    purchasesTotalCents,
+    chargesCents,
     totalCents,
-    items,
+    paidCents,
+    remainingCents,
+    overpaidCents,
+    items: itemsWithPaidFlag,
+    cancelledItems,
+    payments,
+    activePayments,
     status,
-    paidDate: paid?.paidDate,
+    isLocked,
+    paidDate: activePayments[0]?.paidDate,
   };
 }
 
 /**
- * Calcula o limite atualmente comprometido em um cartão (soma de todas as parcelas em faturas ainda não pagas).
+ * Coleta todos os meses de referência com parcelas ativas ou pagamentos/snapshots para um cartão.
  */
-export function getCardUsedLimitCents(data: UserFinancialData, cardId: string): number {
-  let used = 0;
+export function getCardRelevantInvoiceMonths(data: UserFinancialData, cardId: string): string[] {
+  const months = new Set<string>();
+
   for (const purchase of data.cardPurchases) {
     if (purchase.cardId !== cardId) continue;
-    const amounts = splitInstallmentsCents(purchase.totalCents, purchase.installments);
+    if ((purchase.status || 'ativa') !== 'ativa') continue;
     for (let i = 0; i < purchase.installments; i++) {
-      const targetMonth = shiftMonthKey(purchase.firstInvoiceMonth, i);
-      const key = `${cardId}:${targetMonth}`;
-      if (!data.paidInvoices[key]) {
-        used += amounts[i];
+      months.add(shiftMonthKey(purchase.firstInvoiceMonth, i));
+    }
+  }
+
+  for (const payment of getNormalizedInvoicePayments(data)) {
+    if (payment.cardId === cardId && !payment.reversedAt) {
+      months.add(payment.referenceMonth);
+    }
+  }
+
+  return Array.from(months).sort();
+}
+
+/**
+ * Calcula detalhamento completo do limite de um cartão:
+ * - Limite comprometido total (soma dos saldos em aberto em todas as faturas com compras ativas).
+ * - Separa saldo da fatura atual, parcelas futuras comprometidas e faturas anteriores em aberto.
+ * - Política de pagamento parcial: cada pagamento (integral ou parcial) libera proporcionalmente
+ *   o limite disponível pelo valor efetivamente pago.
+ */
+export function getCardLimitBreakdown(
+  data: UserFinancialData,
+  card: CreditCard,
+  referenceMonth: string,
+  todayOverride?: string
+): CardLimitBreakdown {
+  const months = getCardRelevantInvoiceMonths(data, card.id);
+  let usedLimitCents = 0;
+  let currentInvoiceRemainingCents = 0;
+  let futureInstallmentsCents = 0;
+  let previousOpenCents = 0;
+
+  for (const m of months) {
+    const summary = getCardInvoiceSummary(data, card, m, todayOverride);
+    const open = summary.remainingCents;
+    if (open <= 0) continue;
+    usedLimitCents += open;
+    if (m === referenceMonth) {
+      currentInvoiceRemainingCents += open;
+    } else if (m > referenceMonth) {
+      futureInstallmentsCents += open;
+    } else {
+      previousOpenCents += open;
+    }
+  }
+
+  return {
+    cardId: card.id,
+    limitCents: card.limitCents,
+    usedLimitCents,
+    availableLimitCents: Math.max(0, card.limitCents - usedLimitCents),
+    currentInvoiceRemainingCents,
+    futureInstallmentsCents,
+    previousOpenCents,
+  };
+}
+
+/**
+ * Calcula o limite atualmente comprometido em um cartão (considerando pagamentos integrais, parciais e estornos).
+ */
+export function getCardUsedLimitCents(
+  data: UserFinancialData,
+  cardId: string,
+  todayOverride?: string
+): number {
+  const card = data.creditCards.find((c) => c.id === cardId);
+  if (!card) return 0;
+  return getCardLimitBreakdown(data, card, (todayOverride || todayISO()).slice(0, 7), todayOverride)
+    .usedLimitCents;
+}
+
+/**
+ * Consolida a visão gerencial de cartões e faturas para Dashboard e Relatórios,
+ * mantendo pagamentos de faturas estritamente separados das despesas de consumo.
+ */
+export function getCreditCardsOverview(
+  data: UserFinancialData,
+  periodMonths: string[],
+  todayOverride?: string
+): CreditCardsOverview {
+  const today = todayOverride || todayISO();
+  const currentMonth = today.slice(0, 7);
+  const periodSet = new Set(periodMonths);
+
+  let totalLimitCents = 0;
+  let totalUsedLimitCents = 0;
+  let totalAvailableLimitCents = 0;
+  const openInvoices: CardInvoiceSummary[] = [];
+
+  for (const card of data.creditCards) {
+    const breakdown = getCardLimitBreakdown(data, card, currentMonth, today);
+    const isActive = (card.status || 'ativo') === 'ativo';
+    if (isActive) {
+      totalLimitCents += breakdown.limitCents;
+      totalAvailableLimitCents += breakdown.availableLimitCents;
+    }
+    totalUsedLimitCents += breakdown.usedLimitCents;
+
+    const months = getCardRelevantInvoiceMonths(data, card.id);
+    for (const m of months) {
+      const inv = getCardInvoiceSummary(data, card, m, today);
+      if (inv.remainingCents > 0) {
+        openInvoices.push(inv);
       }
     }
   }
-  return used;
+
+  openInvoices.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  const overdueInvoices = openInvoices.filter((inv) => inv.status === 'atrasada');
+  const dueSoonInvoices = openInvoices.filter((inv) => {
+    if (inv.status === 'atrasada') return false;
+    const diff = daysBetweenISO(today, inv.dueDate);
+    return diff >= 0 && diff <= 7;
+  });
+
+  const periodInvoicePayments = getNormalizedInvoicePayments(data).filter(
+    (p) => !p.reversedAt && periodSet.has(p.paidDate.slice(0, 7))
+  );
+
+  return {
+    totalLimitCents,
+    totalUsedLimitCents,
+    totalAvailableLimitCents,
+    openInvoices,
+    openInvoicesTotalCents: sumCents(openInvoices.map((i) => i.remainingCents)),
+    dueSoonInvoices,
+    dueSoonTotalCents: sumCents(dueSoonInvoices.map((i) => i.remainingCents)),
+    overdueInvoices,
+    overdueTotalCents: sumCents(overdueInvoices.map((i) => i.remainingCents)),
+    periodInvoicePayments,
+    periodInvoicePaymentsTotalCents: sumCents(periodInvoicePayments.map((p) => p.amountCents)),
+  };
 }
 
 export interface MonthTransactionView {

@@ -35,9 +35,9 @@ describe('Precisão decimal em centavos (money.ts)', () => {
     expect(parseBRLToCents('199.99')).toBe(19999);
   });
 
-  it('divide parcelas de R$ 100,00 em 3x sem perder nenhum centavo', () => {
+  it('divide parcelas de R$ 100,00 em 3x sem perder nenhum centavo (ajuste na última parcela)', () => {
     const parts = splitInstallmentsCents(10000, 3);
-    expect(parts).toEqual([3334, 3333, 3333]);
+    expect(parts).toEqual([3333, 3333, 3334]);
     expect(sumCents(parts)).toBe(10000);
   });
 
@@ -247,9 +247,9 @@ describe('Cartões de crédito sem duplicidade de despesas', () => {
       firstInvoiceMonth: '2026-12',
     });
 
-    const before = getCardInvoiceSummary(data, data.creditCards[0], '2026-12');
-    expect(before.closingDate).toBe('2026-11-25');
-    expect(before.dueDate).toBe('2026-12-05');
+    const before = getCardInvoiceSummary(data, data.creditCards[0], '2026-12', '2026-12-01');
+    expect(before.closingDate).toBe('2026-12-25');
+    expect(before.dueDate).toBe('2027-01-05');
 
     // Simula edição do cartão: troca limite, fechamento e dia de vencimento/pagamento
     data.creditCards[0] = {
@@ -260,7 +260,7 @@ describe('Cartões de crédito sem duplicidade de despesas', () => {
       dueDay: 15,
     };
 
-    const after = getCardInvoiceSummary(data, data.creditCards[0], '2026-12');
+    const after = getCardInvoiceSummary(data, data.creditCards[0], '2026-12', '2026-12-01');
     expect(after.cardName).toBe('Nubank Ultravioleta');
     expect(after.closingDate).toBe('2026-12-08');
     expect(after.dueDate).toBe('2026-12-15');

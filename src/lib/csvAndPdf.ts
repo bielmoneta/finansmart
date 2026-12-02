@@ -10,6 +10,7 @@ import {
 } from '@/types/finance';
 import {
   getAvailableBalanceCents,
+  getCreditCardsOverview,
   getMonthMetrics,
   getNetWorthCents,
   getTotalInvestmentsCurrentCents,
@@ -285,6 +286,7 @@ export function exportFinancialReportPDF(
   const available = getAvailableBalanceCents(data);
   const netWorth = getNetWorthCents(data);
   const investmentsCurrent = getTotalInvestmentsCurrentCents(data);
+  const cardsOverview = getCreditCardsOverview(data, months);
 
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(13);
@@ -296,7 +298,9 @@ export function exportFinancialReportPDF(
     head: [['Indicador', 'Valor']],
     body: [
       ['Total de Receitas no Período', formatBRL(totalIncome)],
-      ['Total de Despesas no Período', formatBRL(totalExpense)],
+      ['Despesas de Consumo no Período (inclui parcelas no cartão)', formatBRL(totalExpense)],
+      ['Pagamentos de Faturas no Período (saída de caixa — não duplicado)', formatBRL(cardsOverview.periodInvoicePaymentsTotalCents)],
+      ['Faturas de Cartão em Aberto (Total)', formatBRL(cardsOverview.openInvoicesTotalCents)],
       ['Economia Líquida no Período', formatBRL(totalSaved)],
       ['Saldo Disponível Atual', formatBRL(available)],
       ['Reserva de Emergência', formatBRL(data.emergencyReserve.currentReserveCents)],
